@@ -2,6 +2,7 @@ import React, { useMemo } from "react";
 import ReactDOM from "react-dom";
 import ReactQuill from "react-quill-new";
 import "react-quill-new/dist/quill.snow.css";
+import { isNeutralWebBgColor, isNeutralWebTextColor } from "../utils/richTextUtils";
 
 // React 19 polyfill for react-quill-new (findDOMNode was removed in React 19)
 if (typeof window !== "undefined" && !ReactDOM.findDOMNode) {
@@ -43,7 +44,33 @@ export default function RichTextInput({
 }) {
   const modules = useMemo(
     () => ({
-      toolbar: variant === "notebook" ? NOTEBOOK_TOOLBAR : COMPACT_TOOLBAR
+      toolbar: variant === "notebook" ? NOTEBOOK_TOOLBAR : COMPACT_TOOLBAR,
+      clipboard: {
+        matchVisual: false,
+        matchers: [
+          [
+            1, // Node.ELEMENT_NODE
+            (_node, delta) => {
+              if (delta && Array.isArray(delta.ops)) {
+                delta.ops.forEach((op) => {
+                  if (op?.attributes) {
+                    if (
+                      op.attributes.background &&
+                      isNeutralWebBgColor(op.attributes.background)
+                    ) {
+                      delete op.attributes.background;
+                    }
+                    if (op.attributes.color && isNeutralWebTextColor(op.attributes.color)) {
+                      delete op.attributes.color;
+                    }
+                  }
+                });
+              }
+              return delta;
+            }
+          ]
+        ]
+      }
     }),
     [variant]
   );

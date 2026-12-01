@@ -78,17 +78,30 @@ import {
   ImagePlus,
   Archive,
   Loader2,
-  MessageSquare
+  MessageSquare,
+  XCircle
 } from "lucide-react";
 import TaskStudentView from "../components/TaskStudentView";
 import ClassLessonPlanTab from "../components/ClassLessonPlanTab";
 import ImageAnnotationCanvas from "../components/ImageAnnotationCanvas";
 import RichTextInput from "../components/RichTextInput";
 import RichTextDisplay from "../components/RichTextDisplay";
+import VocabGradingGuide from "../components/VocabGradingGuide";
 import {
   isRichTextEmpty,
+  richTextToPlainPreview,
   sanitizeRichHtml
 } from "../utils/richTextUtils";
+import {
+  VOCAB_LETTER_GRADES,
+  VOCAB_WORD_QUICK_NOTES,
+  DEFAULT_VOCAB_COMMENT_TEMPLATES,
+  getVocabGradeConfig,
+  getVocabGradeBucket,
+  normalizeVocabSentenceStatus,
+  summarizeVocabSentences,
+  resolveTeacherVocabTemplates
+} from "../utils/vocabGradingUtils";
 import {
   DEFAULT_MEDIA_GRACE_DAYS,
   MAX_SUBMISSION_FILES,
@@ -345,7 +358,7 @@ export default function ClassDashboard() {
   const { classId } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { user } = useAuth();
+  const { user, refreshUser } = useAuth();
 
   const fetchedTabsRef = useRef({});
 
@@ -501,27 +514,36 @@ export default function ClassDashboard() {
     return [];
   };
 
-  // Safe helper to format sentences (array of objects/strings or raw string) into preview text for cards
+  // Safe helper to format sentences (array of objects/strings or raw string) into clean plain preview text for cards
   const formatSentencesText = (rawSentences) => {
     if (!rawSentences) return "No sentences submitted.";
-    if (typeof rawSentences === "string") return rawSentences;
-    if (Array.isArray(rawSentences)) {
-      return rawSentences
-        .map(item => {
-          if (!item) return "";
-          if (typeof item === "string") return item;
-          if (typeof item === "object") {
-            const wordPrefix = item.word ? `[${item.word}] ` : "";
-            const sentenceText = item.sentence || item.text || item.content || "";
-            if (sentenceText) return `${wordPrefix}${sentenceText}`;
-            return Object.values(item).filter(v => typeof v === "string").join(" ");
-          }
-          return String(item);
-        })
-        .filter(Boolean)
-        .join(" ");
+    if (typeof rawSentences === "string") {
+      return richTextToPlainPreview(rawSentences, 180) || "No sentences submitted.";
     }
-    return String(rawSentences);
+    if (Array.isArray(rawSentences)) {
+      return (
+        rawSentences
+          .map((item) => {
+            if (!item) return "";
+            if (typeof item === "string") return richTextToPlainPreview(item, 100);
+            if (typeof item === "object") {
+              const wordPrefix = item.word ? `[${item.word}] ` : "";
+              const rawText = item.sentence || item.text || item.content || "";
+              const plainText = rawText
+                ? richTextToPlainPreview(rawText, 100)
+                : Object.values(item)
+                    .filter((v) => typeof v === "string")
+                    .map((v) => richTextToPlainPreview(v, 80))
+                    .join(" ");
+              return plainText ? `${wordPrefix}${plainText}` : "";
+            }
+            return richTextToPlainPreview(String(item), 100);
+          })
+          .filter(Boolean)
+          .join(" ") || "No sentences submitted."
+      );
+    }
+    return richTextToPlainPreview(String(rawSentences), 180) || "No sentences submitted.";
   };
 
   const todayStr = getTodayManilaYmd();
@@ -568,6 +590,19 @@ export default function ClassDashboard() {
   const [isPendingVocabLoading, setIsPendingVocabLoading] = useState(false);
   const [selectedVocabSub, setSelectedVocabSub] = useState(null);
   const [vocabFeedbackInput, setVocabFeedbackInput] = useState("");
+  const [vocabGradeInput, setVocabGradeInput] = useState("");
+  const [isManualVocabGrade, setIsManualVocabGrade] = useState(false);
+  const [showVocabGuide, setShowVocabGuide] = useState(false);
+  const [isManagingVocabTemplates, setIsManagingVocabTemplates] = useState(false);
+  const [teacherVocabTemplates, setTeacherVocabTemplates] = useState(() =>
+    resolveTeacherVocabTemplates(user?.vocabCommentTemplates)
+  );
+  const [newVocabTemplateInput, setNewVocabTemplateInput] = useState("");
+  const [isSavingVocabTemplates, setIsSavingVocabTemplates] = useState(false);
+
+  useEffect(() => {
+    setTeacherVocabTemplates(resolveTeacherVocabTemplates(user?.vocabCommentTemplates));
+  }, [user?.vocabCommentTemplates]);
 
   // Graded Vocab Submissions Archive State (Tab 2 Middle Section)
   const [rawGradedVocabSubmissions, setRawGradedVocabSubmissions] = useState([]);
@@ -1350,54 +1385,201 @@ export default function ClassDashboard() {
     return items;
   }, [rawGradedVocabSubmissions, gradedVocabDateFilter]);
 
+  const persistVocabTemplates = async (nextTemplates, toastMsg = "Comment templates saved!") => {
+    const uid = user?.id || user?.uid;
+    setTeacherVocabTemplates(nextTemplates);
+    if (!uid) return;
+    setIsSavingVocabTemplates(true);
+    try {
+      await updateDoc(doc(db, "users", uid), {
+        vocabCommentTemplates: nextTemplates,
+        updatedAt: new Date().toISOString()
+      });
+      if (refreshUser) await refreshUser();
+      if (toastMsg) toast.success(toastMsg);
+    } catch (err) {
+      toast.error("Failed to save templates: " + err.message);
+    } finally {
+      setIsSavingVocabTemplates(false);
+    }
+  };
+
+  const handleAddVocabTemplate = async (bucket) => {
+    const text = newVocabTemplateInput.trim();
+    if (!text) return;
+    const currentList = teacherVocabTemplates[bucket] || [];
+    const next = {
+      ...teacherVocabTemplates,
+      [bucket]: [...currentList, text]
+    };
+    setNewVocabTemplateInput("");
+    await persistVocabTemplates(next, "Added quick comment!");
+  };
+
+  const handleDeleteVocabTemplate = async (bucket, idxToRemove) => {
+    const next = {
+      ...teacherVocabTemplates,
+      [bucket]: (teacherVocabTemplates[bucket] || []).filter((_, i) => i !== idxToRemove)
+    };
+    await persistVocabTemplates(next, "Comment removed.");
+  };
+
+  const handleResetVocabTemplates = async (bucket) => {
+    const next = {
+      ...teacherVocabTemplates,
+      [bucket]: [...(DEFAULT_VOCAB_COMMENT_TEMPLATES[bucket] || [])]
+    };
+    await persistVocabTemplates(next, `Reset Group ${bucket} comments to default.`);
+  };
+
   const handleOpenVocabModal = (sub) => {
     setSelectedVocabSub(sub);
     setVocabFeedbackInput(sub.feedback || "");
 
+    const isAlreadyGraded = sub?.status === "graded";
     let parsedSentences = [];
     if (Array.isArray(sub.sentences)) {
-      parsedSentences = sub.sentences.map(item => ({
-        word: (typeof item === "object" && item?.word) ? item.word : "Word",
-        sentence: (typeof item === "object" && item?.sentence) ? item.sentence : (typeof item === "string" ? item : ""),
-        status: (typeof item === "object" && item?.status) ? item.status : "correct",
-        correction: (typeof item === "object" && item?.correction) ? item.correction : ""
-      }));
+      parsedSentences = sub.sentences.map((item) => {
+        const rawStatus = typeof item === "object" ? item?.status : "";
+        let normalizedStatus = normalizeVocabSentenceStatus(rawStatus);
+        if (isAlreadyGraded && normalizedStatus === "pending") {
+          normalizedStatus = "correct";
+        }
+        return {
+          word: typeof item === "object" && item?.word ? item.word : "Word",
+          sentence:
+            typeof item === "object" && item?.sentence
+              ? item.sentence
+              : typeof item === "string"
+              ? item
+              : "",
+          status: normalizedStatus,
+          correction: typeof item === "object" && item?.correction ? item.correction : ""
+        };
+      });
     } else if (typeof sub.sentences === "string") {
       const lines = sub.sentences.split("\n").filter(Boolean);
       parsedSentences = lines.map((line) => {
+        const defaultStatus = isAlreadyGraded ? "correct" : "pending";
         const parts = line.split(":");
         if (parts.length >= 2) {
-          return { word: parts[0].trim(), sentence: parts.slice(1).join(":").trim(), status: "correct", correction: "" };
+          return {
+            word: parts[0].trim(),
+            sentence: parts.slice(1).join(":").trim(),
+            status: defaultStatus,
+            correction: ""
+          };
         }
-        return { word: "Sentence", sentence: line.trim(), status: "correct", correction: "" };
+        return { word: "Sentence", sentence: line.trim(), status: defaultStatus, correction: "" };
       });
     }
 
     setModalSentences(parsedSentences);
+    const savedGrade = sub?.letterGrade || "";
+    const suggested = summarizeVocabSentences(parsedSentences).suggestedGrade || "";
+    setVocabGradeInput(savedGrade || suggested);
+    setIsManualVocabGrade(Boolean(savedGrade));
+    setShowVocabGuide(false);
+    setIsManagingVocabTemplates(false);
+    setNewVocabTemplateInput("");
     setIsVocabModalOpen(true);
   };
 
+  const updateModalSentences = (updater) => {
+    setModalSentences((prev) => {
+      const next = typeof updater === "function" ? updater(prev || []) : updater;
+      if (!isManualVocabGrade) {
+        const suggested = summarizeVocabSentences(next).suggestedGrade || "";
+        setVocabGradeInput(suggested);
+      }
+      return next;
+    });
+  };
+
+  const handleMarkAllVocabCorrect = () => {
+    setIsManualVocabGrade(false);
+    setModalSentences((prev) => {
+      const next = (prev || []).map((s) => ({ ...s, status: "correct" }));
+      setVocabGradeInput(summarizeVocabSentences(next).suggestedGrade || "A+");
+      return next;
+    });
+  };
+
+  const handleAppendWordQuickNote = (idx, noteText) => {
+    const cleanNote = String(noteText || "").trim();
+    if (!cleanNote) return;
+    setModalSentences((prev) =>
+      (prev || []).map((s, i) => {
+        if (i !== idx) return s;
+        const current = s?.correction || "";
+        const nextCorrection = isRichTextEmpty(current)
+          ? `<p>${cleanNote}</p>`
+          : `${current}<p>${cleanNote}</p>`;
+        return { ...s, correction: nextCorrection };
+      })
+    );
+  };
+
+  const handleInsertVocabTemplate = (templateText) => {
+    const clean = String(templateText || "").trim();
+    if (!clean) return;
+    setVocabFeedbackInput((prev) =>
+      isRichTextEmpty(prev) ? `<p>${clean}</p>` : `${prev}<p>${clean}</p>`
+    );
+  };
+
   const handleCorrectionChange = (idx, newText) => {
-    setModalSentences(prev => prev?.map((s, i) => i === idx ? { ...s, correction: newText } : s));
+    setModalSentences((prev) => prev?.map((s, i) => (i === idx ? { ...s, correction: newText } : s)));
   };
 
   const handleGradeVocabSubmit = async (e) => {
     e.preventDefault();
     if (!selectedVocabSub) return;
 
+    const summary = summarizeVocabSentences(modalSentences);
+    const resolvedGrade = vocabGradeInput || summary.suggestedGrade || "";
+    if (!resolvedGrade) {
+      toast.warning(
+        "Please check the sentences (or click 'Mark All Correct') and pick a letter grade before saving."
+      );
+      return;
+    }
+
+    const gradeCfg = getVocabGradeConfig(resolvedGrade);
+    const finalGrade = gradeCfg ? gradeCfg.grade : resolvedGrade;
+    const finalPercent = gradeCfg ? gradeCfg.percent : 100;
+
     setIsGradingVocab(true);
     try {
-      const docId = selectedVocabSub.id || `${selectedVocabSub.studentId}-${selectedVocabSub.classId}-${selectedVocabSub.date}`;
+      const docId =
+        selectedVocabSub.id ||
+        `${selectedVocabSub.studentId}-${selectedVocabSub.classId}-${selectedVocabSub.date}`;
       const docRef = doc(db, "vocab_submissions", docId);
+
+      const cleanSentences = (modalSentences || []).map((s) => {
+        const st = normalizeVocabSentenceStatus(s?.status);
+        const keepCorrection = st === "needs_review" || st === "copied_wrong";
+        return {
+          ...s,
+          status: st,
+          correction:
+            keepCorrection && !isRichTextEmpty(s?.correction)
+              ? sanitizeRichHtml(s.correction)
+              : ""
+        };
+      });
+      const cleanFeedback = isRichTextEmpty(vocabFeedbackInput)
+        ? ""
+        : sanitizeRichHtml(vocabFeedbackInput);
+      const gradedAt = new Date().toISOString();
 
       await updateDoc(docRef, {
         status: "graded",
-        sentences: (modalSentences || []).map((s) => ({
-          ...s,
-          correction: isRichTextEmpty(s?.correction) ? "" : sanitizeRichHtml(s.correction)
-        })),
-        feedback: isRichTextEmpty(vocabFeedbackInput) ? "" : sanitizeRichHtml(vocabFeedbackInput),
-        gradedAt: new Date().toISOString(),
+        letterGrade: finalGrade,
+        letterGradePercent: finalPercent,
+        sentences: cleanSentences,
+        feedback: cleanFeedback,
+        gradedAt,
         gradedBy: user.id
       });
 
@@ -1406,19 +1588,15 @@ export default function ClassDashboard() {
       invalidateCache(`class_graded_vocab_${tag}`);
       invalidateCache(`class_all_vocab_subs_${tag}`);
 
-      const cleanSentences = (modalSentences || []).map((s) => ({
-        ...s,
-        correction: isRichTextEmpty(s?.correction) ? "" : sanitizeRichHtml(s.correction)
-      }));
-      const cleanFeedback = isRichTextEmpty(vocabFeedbackInput) ? "" : sanitizeRichHtml(vocabFeedbackInput);
-
       const updatedSub = {
         ...selectedVocabSub,
         id: docId,
         status: "graded",
+        letterGrade: finalGrade,
+        letterGradePercent: finalPercent,
         sentences: cleanSentences,
         feedback: cleanFeedback,
-        gradedAt: new Date().toISOString(),
+        gradedAt,
         gradedBy: user.id
       };
       setPendingVocabSubmissions((prev) => prev.filter((item) => item.id !== docId));
@@ -1427,10 +1605,12 @@ export default function ClassDashboard() {
         ...prev.filter((item) => item.id !== docId)
       ]);
 
-      toast.success("Feedback & Micro-grades Updated!");
+      toast.success(`Saved grade ${finalGrade} & feedback!`);
       setIsVocabModalOpen(false);
       setSelectedVocabSub(null);
       setVocabFeedbackInput("");
+      setVocabGradeInput("");
+      setIsManualVocabGrade(false);
       setModalSentences([]);
     } catch (err) {
       toast.error("Failed to save grade feedback: " + err.message);
@@ -4472,15 +4652,23 @@ export default function ClassDashboard() {
               </div>
             ) : (gradedVocabSubmissions?.length || 0) > 0 ? (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {gradedVocabSubmissions?.map((item) => (
+                {gradedVocabSubmissions?.map((item) => {
+                  const gradeCfg = getVocabGradeConfig(item?.letterGrade);
+                  return (
                   <div key={item.id} className="bg-slate-50/50 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800 rounded-2xl p-5 space-y-3">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <span className="font-bold text-sm text-slate-800 dark:text-slate-100">{item.studentName}</span>
-                      <div className="flex items-center space-x-2">
+                      <div className="flex items-center space-x-2 shrink-0">
                         <span className="text-[10px] font-mono text-slate-400">📅 {item.date}</span>
-                        <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-900/30 px-2 py-0.5 rounded border border-emerald-100 dark:border-emerald-800">
-                          Graded
-                        </span>
+                        {gradeCfg ? (
+                          <span className={`text-[10px] font-black px-2 py-0.5 rounded-lg border ${gradeCfg.badgeClass}`}>
+                            Grade: {gradeCfg.grade}
+                          </span>
+                        ) : (
+                          <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-900/30 px-2 py-0.5 rounded border border-emerald-100 dark:border-emerald-800">
+                            Graded
+                          </span>
+                        )}
                       </div>
                     </div>
 
@@ -4491,12 +4679,15 @@ export default function ClassDashboard() {
                       </div>
                     </div>
 
-                    {item.feedback && (
+                    {item.feedback && !isRichTextEmpty(item.feedback) && (
                       <div className="space-y-1">
                         <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 uppercase tracking-wider">Teacher Feedback:</span>
-                        <p className="text-xs font-semibold text-emerald-800 dark:text-emerald-200 bg-emerald-50/60 dark:bg-emerald-950/30 p-2 rounded-lg border border-emerald-100 dark:border-emerald-900">
-                          "{item.feedback}"
-                        </p>
+                        <div className="bg-emerald-50/60 dark:bg-emerald-950/30 p-2.5 rounded-lg border border-emerald-100 dark:border-emerald-900">
+                          <RichTextDisplay
+                            content={item.feedback}
+                            className="text-xs font-medium text-emerald-800 dark:text-emerald-200"
+                          />
+                        </div>
                       </div>
                     )}
 
@@ -4506,11 +4697,12 @@ export default function ClassDashboard() {
                         className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-slate-200 dark:bg-slate-700 hover:bg-brand-600 hover:text-white dark:hover:bg-brand-600 text-slate-700 dark:text-slate-200 text-xs font-bold transition-all cursor-pointer"
                       >
                         <Pencil className="h-3.5 w-3.5" />
-                        <span>Edit Feedback</span>
+                        <span>Edit Grade & Feedback</span>
                       </button>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             ) : (
               <div className="py-8 text-center text-slate-400 text-xs italic">
@@ -4664,142 +4856,425 @@ export default function ClassDashboard() {
       )}
 
       {/* Modal: Review & Grade Vocabulary Submission */}
-      {isVocabModalOpen && selectedVocabSub && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-4 animate-fade-in">
-          <div className="relative w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-3xl shadow-2xl p-6 sm:p-8 animate-scale-up space-y-5">
-            <button
-              onClick={() => setIsVocabModalOpen(false)}
-              className="absolute top-4 right-4 p-1.5 rounded-lg text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800"
-            >
-              <X className="h-5 w-5" />
-            </button>
+      {isVocabModalOpen && selectedVocabSub && (() => {
+        const vocabSummary = summarizeVocabSentences(modalSentences);
+        const activeVocabGrade = vocabGradeInput || vocabSummary.suggestedGrade || "";
+        const activeVocabGradeCfg = getVocabGradeConfig(activeVocabGrade);
+        const activeTemplateBucket = getVocabGradeBucket(activeVocabGrade || "A");
+        const activeBucketTemplates = teacherVocabTemplates[activeTemplateBucket] || [];
 
-            <div className="flex items-center space-x-3">
-              <div className="p-2.5 bg-brand-50 dark:bg-brand-900/30 text-brand-600 dark:text-brand-400 rounded-xl">
-                <FileText className="h-6 w-6" />
+        return (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-3 sm:p-4 animate-fade-in">
+          <div className="relative w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-3xl shadow-2xl animate-scale-up">
+            {/* Modal Sticky Header */}
+            <div className="flex items-start justify-between gap-3 px-5 sm:px-7 pt-5 pb-4 border-b border-slate-100 dark:border-slate-800 shrink-0">
+              <div className="flex items-center space-x-3">
+                <div className="p-2.5 bg-brand-50 dark:bg-brand-900/30 text-brand-600 dark:text-brand-400 rounded-xl">
+                  <FileText className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="text-lg sm:text-xl font-bold text-slate-950 dark:text-white font-heading">
+                    Review Vocabulary Sentences
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    Student: {selectedVocabSub.studentName} ({selectedVocabSub.date})
+                  </p>
+                </div>
               </div>
-              <div>
-                <h3 className="text-xl font-bold text-slate-950 dark:text-white font-heading">
-                  Review Vocabulary Sentences
-                </h3>
-                <p className="text-xs text-slate-400">
-                  Student: {selectedVocabSub.studentName} ({selectedVocabSub.date})
-                </p>
-              </div>
+              <button
+                type="button"
+                onClick={() => setIsVocabModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
             </div>
 
-            {/* Sentences Micro-Grading List */}
-            <div className="space-y-3">
-              <label className="block text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider font-heading">
-                Micro-Grade Student Sentences ({modalSentences?.length || 0})
-              </label>
-              {Array.isArray(modalSentences) && modalSentences.length > 0 ? (
-                <div className="space-y-3 max-h-64 overflow-y-auto pr-1">
-                  {modalSentences.map((item, idx) => (
-                    <div
-                      key={idx}
-                      className="p-4 rounded-2xl bg-slate-50/60 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 space-y-2.5"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
-                          Word: <strong className="text-brand-600 dark:text-brand-400 font-black ml-1 text-sm">{item?.word || "Word"}</strong>
+            {/* Scrollable Body */}
+            <form id="vocab-grade-form" onSubmit={handleGradeVocabSubmit} className="flex-1 overflow-y-auto px-5 sm:px-7 py-5 space-y-5">
+              {/* Sentences Quick-Check List */}
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider font-heading">
+                      Check Student Sentences ({modalSentences?.length || 0})
+                    </label>
+                    {Array.isArray(modalSentences) && modalSentences.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1 text-[10px] font-bold">
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                          {vocabSummary.correct} Correct
                         </span>
-
-                        <div className="flex items-center space-x-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setModalSentences(prev => prev?.map((s, i) => i === idx ? { ...s, status: "correct" } : s));
-                            }}
-                            className={`inline-flex items-center space-x-1 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${item?.status === "correct"
-                                ? "bg-emerald-600 text-white shadow-xs"
-                                : "bg-white dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700 hover:text-emerald-600"
-                              }`}
-                          >
-                            <Check className="h-3.5 w-3.5" />
-                            <span>Correct</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setModalSentences(prev => prev?.map((s, i) => i === idx ? { ...s, status: "needs_review" } : s));
-                            }}
-                            className={`inline-flex items-center space-x-1 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${item?.status === "needs_review"
-                                ? "bg-amber-500 text-white shadow-xs"
-                                : "bg-white dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700 hover:text-amber-600"
-                              }`}
-                          >
-                            <AlertTriangle className="h-3.5 w-3.5" />
-                            <span>Needs Review</span>
-                          </button>
-                        </div>
+                        <span className="px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                          {vocabSummary.needsReview} Needs Review
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
+                          {vocabSummary.copiedWrong} Copied / Wrong
+                        </span>
+                        {vocabSummary.pending > 0 && (
+                          <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                            {vocabSummary.pending} Unchecked
+                          </span>
+                        )}
                       </div>
+                    )}
+                  </div>
 
-                      <div className="text-xs font-medium text-slate-800 dark:text-slate-200 leading-relaxed bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200/60 dark:border-slate-700/60">
-                        <RichTextDisplay content={item?.sentence || ""} />
-                      </div>
-
-                      {item?.status === "needs_review" && (
-                        <div className="pt-1 space-y-1">
-                          <label className="block text-[10px] font-bold text-amber-700 dark:text-amber-400 uppercase tracking-wider">
-                            Specific Correction / Hint:
-                          </label>
-                          <RichTextInput
-                            variant="compact"
-                            minHeight={64}
-                            value={item?.correction || ""}
-                            onChange={(val) => handleCorrectionChange(idx, val)}
-                            placeholder="Enter specific correction or hint..."
-                          />
-                        </div>
-                      )}
-                    </div>
-                  ))}
+                  {Array.isArray(modalSentences) && modalSentences.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleMarkAllVocabCorrect}
+                      className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition-all cursor-pointer"
+                    >
+                      <CheckCircle className="h-3.5 w-3.5" />
+                      <span>Mark All Correct</span>
+                    </button>
+                  )}
                 </div>
-              ) : (
-                <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-800 dark:text-slate-200 leading-relaxed">
-                  <RichTextDisplay
-                    content={typeof selectedVocabSub?.sentences === "string" ? selectedVocabSub.sentences : formatSentencesText(selectedVocabSub?.sentences)}
+
+                {Array.isArray(modalSentences) && modalSentences.length > 0 ? (
+                  <div className="space-y-3">
+                    {modalSentences.map((item, idx) => {
+                      const st = normalizeVocabSentenceStatus(item?.status);
+                      const showNoteBox = st === "needs_review" || st === "copied_wrong";
+                      const quickNotes = VOCAB_WORD_QUICK_NOTES[st] || [];
+
+                      return (
+                        <div
+                          key={idx}
+                          className={`p-3.5 sm:p-4 rounded-2xl border space-y-2.5 transition-colors ${
+                            st === "copied_wrong"
+                              ? "bg-rose-50/70 dark:bg-rose-950/25 border-rose-200 dark:border-rose-800"
+                              : st === "needs_review"
+                              ? "bg-amber-50/70 dark:bg-amber-950/25 border-amber-200 dark:border-amber-800"
+                              : st === "correct"
+                              ? "bg-emerald-50/50 dark:bg-emerald-950/20 border-emerald-200/80 dark:border-emerald-800/60"
+                              : "bg-slate-50/70 dark:bg-slate-800/40 border-slate-200 dark:border-slate-700"
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                              Word: <strong className="text-brand-600 dark:text-brand-400 font-black ml-1 text-sm">{item?.word || "Word"}</strong>
+                            </span>
+
+                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateModalSentences((prev) =>
+                                    prev.map((s, i) => (i === idx ? { ...s, status: "correct" } : s))
+                                  )
+                                }
+                                className={`inline-flex items-center space-x-1 px-2.5 py-1 rounded-xl text-[11px] font-bold transition-all cursor-pointer ${
+                                  st === "correct"
+                                    ? "bg-emerald-600 text-white shadow-xs"
+                                    : "bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:border-emerald-400 hover:text-emerald-600"
+                                }`}
+                              >
+                                <Check className="h-3 w-3" />
+                                <span>Correct</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateModalSentences((prev) =>
+                                    prev.map((s, i) => (i === idx ? { ...s, status: "needs_review" } : s))
+                                  )
+                                }
+                                className={`inline-flex items-center space-x-1 px-2.5 py-1 rounded-xl text-[11px] font-bold transition-all cursor-pointer ${
+                                  st === "needs_review"
+                                    ? "bg-amber-500 text-white shadow-xs"
+                                    : "bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:border-amber-400 hover:text-amber-600"
+                                }`}
+                              >
+                                <AlertTriangle className="h-3 w-3" />
+                                <span>Needs Review</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateModalSentences((prev) =>
+                                    prev.map((s, i) => (i === idx ? { ...s, status: "copied_wrong" } : s))
+                                  )
+                                }
+                                className={`inline-flex items-center space-x-1 px-2.5 py-1 rounded-xl text-[11px] font-bold transition-all cursor-pointer ${
+                                  st === "copied_wrong"
+                                    ? "bg-rose-600 text-white shadow-xs"
+                                    : "bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:border-rose-400 hover:text-rose-600"
+                                }`}
+                              >
+                                <XCircle className="h-3 w-3" />
+                                <span>Copied / Wrong</span>
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="text-xs font-medium text-slate-800 dark:text-slate-200 leading-relaxed bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200/70 dark:border-slate-700/70">
+                            <RichTextDisplay content={item?.sentence || ""} />
+                          </div>
+
+                          {showNoteBox && (
+                            <div className="pt-1 space-y-2">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <label
+                                  className={`block text-[10px] font-bold uppercase tracking-wider ${
+                                    st === "copied_wrong"
+                                      ? "text-rose-700 dark:text-rose-300"
+                                      : "text-amber-700 dark:text-amber-300"
+                                  }`}
+                                >
+                                  Quick Note / Correction for "{item?.word || "Word"}":
+                                </label>
+                              </div>
+                              <div className="flex flex-wrap gap-1.5">
+                                {quickNotes.map((note, nIdx) => (
+                                  <button
+                                    key={nIdx}
+                                    type="button"
+                                    onClick={() => handleAppendWordQuickNote(idx, note)}
+                                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                                      st === "copied_wrong"
+                                        ? "bg-white dark:bg-slate-900 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-100/70 dark:hover:bg-rose-900/40"
+                                        : "bg-white dark:bg-slate-900 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 hover:bg-amber-100/70 dark:hover:bg-amber-900/40"
+                                    }`}
+                                  >
+                                    + {note}
+                                  </button>
+                                ))}
+                              </div>
+                              <RichTextInput
+                                variant="compact"
+                                minHeight={58}
+                                value={item?.correction || ""}
+                                onChange={(val) => handleCorrectionChange(idx, val)}
+                                placeholder="Write a quick hint or correction (optional)..."
+                              />
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-800 dark:text-slate-200 leading-relaxed">
+                    <RichTextDisplay
+                      content={
+                        typeof selectedVocabSub?.sentences === "string"
+                          ? selectedVocabSub.sentences
+                          : formatSentencesText(selectedVocabSub?.sentences)
+                      }
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* Quick Letter Grade Section (A+ to F) */}
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                      Quick Grade
+                    </span>
+                    {activeVocabGradeCfg ? (
+                      <span
+                        className={`px-2.5 py-0.5 rounded-lg text-[11px] font-black border ${activeVocabGradeCfg.badgeClass}`}
+                      >
+                        {activeVocabGradeCfg.grade} · {activeVocabGradeCfg.shortLabel} ({activeVocabGradeCfg.percent}%)
+                      </span>
+                    ) : (
+                      <span className="text-[11px] font-medium text-slate-400">
+                        Check the sentences above or click a grade
+                      </span>
+                    )}
+                    {vocabSummary.suggestedGrade && isManualVocabGrade && vocabSummary.suggestedGrade !== activeVocabGrade && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsManualVocabGrade(false);
+                          setVocabGradeInput(vocabSummary.suggestedGrade);
+                        }}
+                        className="text-[11px] font-bold text-brand-600 dark:text-brand-400 hover:underline cursor-pointer"
+                      >
+                        Use suggested ({vocabSummary.suggestedGrade})
+                      </button>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowVocabGuide((prev) => !prev)}
+                    className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:border-brand-400 cursor-pointer"
+                  >
+                    <BookOpen className="h-3.5 w-3.5 text-brand-500" />
+                    <span>{showVocabGuide ? "Hide Guide" : "Grading Guide"}</span>
+                  </button>
+                </div>
+
+                {showVocabGuide && (
+                  <VocabGradingGuide
+                    compact
+                    activeGrade={activeVocabGrade}
+                    onSelectGrade={(grade) => {
+                      setVocabGradeInput(grade);
+                      setIsManualVocabGrade(true);
+                    }}
+                    onClose={() => setShowVocabGuide(false)}
                   />
-                </div>
-              )}
-            </div>
+                )}
 
-            <form onSubmit={handleGradeVocabSubmit} className="space-y-4">
-              <div>
-                <label className="block text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider mb-1.5">
-                  Teacher Feedback & Comments
-                </label>
+                <div className="grid grid-cols-5 sm:grid-cols-10 gap-1.5">
+                  {VOCAB_LETTER_GRADES.map((g) => {
+                    const isSelected = activeVocabGrade === g.grade;
+                    return (
+                      <button
+                        key={g.grade}
+                        type="button"
+                        onClick={() => {
+                          setVocabGradeInput(g.grade);
+                          setIsManualVocabGrade(true);
+                        }}
+                        className={`py-2 rounded-xl border text-center transition-all cursor-pointer ${
+                          isSelected
+                            ? `${g.badgeClass} ring-2 ring-brand-500/60 scale-[1.03] shadow-xs`
+                            : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-brand-400"
+                        }`}
+                      >
+                        <div className="text-xs font-black leading-none">{g.grade}</div>
+                        <div className="text-[9px] font-semibold opacity-75 mt-1">{g.percent}%</div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {activeVocabGradeCfg && (
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300 bg-white/80 dark:bg-slate-900/60 px-3 py-2 rounded-xl border border-slate-200/70 dark:border-slate-700/70">
+                    {activeVocabGradeCfg.guide}
+                  </p>
+                )}
+              </div>
+
+              {/* Overall Comments + Editable Saved Templates */}
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                    Overall Comment (Group {activeTemplateBucket})
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setIsManagingVocabTemplates((prev) => !prev)}
+                    className="inline-flex items-center space-x-1 text-[11px] font-bold text-brand-600 dark:text-brand-400 hover:underline cursor-pointer"
+                  >
+                    <Pencil className="h-3 w-3" />
+                    <span>{isManagingVocabTemplates ? "Done Editing Templates" : "Edit Templates"}</span>
+                  </button>
+                </div>
+
+                {activeBucketTemplates.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {activeBucketTemplates.map((tpl, tIdx) => (
+                      <div key={tIdx} className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleInsertVocabTemplate(tpl)}
+                          className="text-left px-2.5 py-1 rounded-xl bg-slate-100 hover:bg-brand-50 dark:bg-slate-800 dark:hover:bg-brand-900/40 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:border-brand-300 text-[11px] font-medium transition-colors cursor-pointer"
+                        >
+                          + {tpl}
+                        </button>
+                        {isManagingVocabTemplates && (
+                          <button
+                            type="button"
+                            disabled={isSavingVocabTemplates}
+                            onClick={() => handleDeleteVocabTemplate(activeTemplateBucket, tIdx)}
+                            title="Remove comment template"
+                            className="p-1 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer disabled:opacity-50"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {isManagingVocabTemplates && (
+                  <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2">
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={newVocabTemplateInput}
+                        onChange={(e) => setNewVocabTemplateInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            handleAddVocabTemplate(activeTemplateBucket);
+                          }
+                        }}
+                        placeholder={`Add a saved comment for Group ${activeTemplateBucket} grades...`}
+                        className="flex-1 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-brand-500"
+                      />
+                      <button
+                        type="button"
+                        disabled={isSavingVocabTemplates || !newVocabTemplateInput.trim()}
+                        onClick={() => handleAddVocabTemplate(activeTemplateBucket)}
+                        className="inline-flex items-center space-x-1 px-3 py-1.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>Add</span>
+                      </button>
+                    </div>
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        disabled={isSavingVocabTemplates}
+                        onClick={() => handleResetVocabTemplates(activeTemplateBucket)}
+                        className="inline-flex items-center space-x-1 text-[11px] font-semibold text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer disabled:opacity-50"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        <span>Reset Group {activeTemplateBucket} Defaults</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <RichTextInput
                   variant="compact"
-                  minHeight={84}
+                  minHeight={80}
                   value={vocabFeedbackInput}
                   onChange={setVocabFeedbackInput}
-                  placeholder="Great use of target vocabulary words! Watch out for minor punctuation..."
+                  placeholder="Click a quick comment above or write your own note for the student..."
                 />
               </div>
-
-              <div className="pt-2 flex items-center justify-end space-x-3">
-                <button
-                  type="button"
-                  onClick={() => setIsVocabModalOpen(false)}
-                  className="rounded-xl border border-slate-200 dark:border-slate-700 px-4 py-2 text-xs font-semibold text-slate-500 hover:bg-slate-50"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isGradingVocab}
-                  className="rounded-xl bg-brand-600 hover:bg-brand-700 text-white px-5 py-2 text-xs font-bold shadow-md transition-all cursor-pointer disabled:opacity-50"
-                >
-                  <span>{isGradingVocab ? "Saving..." : "Submit Feedback & Grade"}</span>
-                </button>
-              </div>
             </form>
+
+            {/* Sticky Modal Footer */}
+            <div className="px-5 sm:px-7 py-4 border-t border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900 flex items-center justify-end space-x-3 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsVocabModalOpen(false)}
+                className="rounded-xl border border-slate-200 dark:border-slate-700 px-4 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                form="vocab-grade-form"
+                disabled={isGradingVocab}
+                className="rounded-xl bg-brand-600 hover:bg-brand-700 text-white px-5 py-2 text-xs font-bold shadow-md transition-all cursor-pointer disabled:opacity-50"
+              >
+                <span>
+                  {isGradingVocab
+                    ? "Saving..."
+                    : activeVocabGrade
+                    ? `Save Grade (${activeVocabGrade}) & Feedback`
+                    : "Save Grade & Feedback"}
+                </span>
+              </button>
+            </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* TAB 4: EXAMS & ASSESSMENTS VIEW */}
       {activeTab === "exams" && (

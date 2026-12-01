@@ -10,6 +10,8 @@ import {
   labelToTermKey,
   toYmdDate
 } from "./academicCalendar.js";
+import { computeWeightedDiaryScore50 } from "./diaryGradingUtils.js";
+import { computeWeightedVocabScore50 } from "./vocabGradingUtils.js";
 
 export const TRIMESTER_KEYS = ["TERM 1", "TERM 2", "TERM 3"];
 
@@ -489,36 +491,19 @@ export function buildTermGradeSheet({
     const stId = getStudentUid(student);
     const sId = student?.id || "";
 
-    // Vocab & Diary completion scores for this student in this term
-    const completedVocabs = (vocabSubs || []).filter((sub) => {
-      const isMatch = sub?.studentId === stId || (sId && sub?.studentId === sId);
-      if (!isMatch) return false;
-      const subDate = sub?.date || (sub?.createdAt ? String(sub.createdAt).split("T")[0] : "");
-      return (
-        expectedVocabDates.includes(subDate) ||
-        (sub?.sessionId &&
-          expectedVocabSessions.some(
-            (s) => s.id === sub.sessionId || s.firestoreId === sub.sessionId
-          ))
-      );
-    }).length;
-    const vocabPct =
-      expectedVocabSessions.length === 0
-        ? 100
-        : Math.min(100, (completedVocabs / expectedVocabSessions.length) * 100);
-    const vocabScore50 = round2((vocabPct / 100) * 50);
+    // Vocab & Diary weighted completion scores for this student in this term
+    const vocabScore50 = computeWeightedVocabScore50(
+      vocabSubs,
+      stId,
+      sId,
+      expectedVocabSessions,
+      expectedVocabDates
+    );
 
-    let diaryPct = 100;
-    if (isMathClass && termSessions.length > 0) {
-      const completedDiaries = (diaries || []).filter((sub) => {
-        const isMatch = sub?.studentId === stId || (sId && sub?.studentId === sId);
-        if (!isMatch) return false;
-        const subDate = sub?.date || (sub?.createdAt ? String(sub.createdAt).split("T")[0] : "");
-        return termSessionDates.includes(subDate);
-      }).length;
-      diaryPct = Math.min(100, (completedDiaries / termSessions.length) * 100);
-    }
-    const diaryScore50 = round2((diaryPct / 100) * 50);
+    const diaryScore50 =
+      isMathClass && termSessionDates.length > 0
+        ? computeWeightedDiaryScore50(diaries, stId, sId, termSessionDates)
+        : 50;
 
     // WW scores
     const wwScores = wwItems.map((item) => getTaskSubScore(taskSubs, student, item));

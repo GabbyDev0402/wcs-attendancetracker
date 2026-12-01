@@ -626,3 +626,10 @@ sub {
   border-color: #334155 !important;
 }
 
+.rich-text-display [style*="background"] strong,
+.rich-text-display [style*="background"] b,
+.rich-text-display [style*="background"] em,
+.rich-text-display [style*="background"] a {
+  color: inherit;
+}
+

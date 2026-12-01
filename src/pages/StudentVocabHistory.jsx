@@ -5,9 +5,15 @@ import { db } from "../firebase/config";
 import { collection, query, where, getDocs } from "firebase/firestore";
 import { cachedQuery } from "../utils/firestoreCache";
 import RichTextDisplay from "../components/RichTextDisplay";
+import VocabGradingGuide from "../components/VocabGradingGuide";
 import { isRichTextEmpty } from "../utils/richTextUtils";
+import {
+  getVocabGradeConfig,
+  normalizeVocabSentenceStatus
+} from "../utils/vocabGradingUtils";
 import { 
   ArrowLeft, 
+  BookOpen,
   History, 
   CheckCircle, 
   Clock, 
@@ -17,7 +23,8 @@ import {
   Lightbulb,
   ChevronDown,
   ChevronUp,
-  RefreshCw
+  RefreshCw,
+  XCircle
 } from "lucide-react";
 
 export default function StudentVocabHistory() {
@@ -62,17 +69,27 @@ function HistoryCardItem({ session, submission, wordsList, sessionDate }) {
           )}
         </div>
 
-        <div className="flex items-center space-x-3 shrink-0">
-          {submission ? (
-            <span className={`inline-flex items-center space-x-1.5 px-3 py-1 rounded-xl text-xs font-bold shrink-0 ${
-              submission.status === "graded"
-                ? "bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-800"
-                : "bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400 border border-amber-100 dark:border-amber-800"
-            }`}>
-              {submission.status === "graded" ? <CheckCircle className="h-3.5 w-3.5" /> : <Clock className="h-3.5 w-3.5" />}
-              <span className="capitalize">{submission.status === "graded" ? "Graded & Reviewed" : "Pending Review"}</span>
-            </span>
-          ) : (
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {submission ? (() => {
+            const vocabGradeCfg = submission.status === "graded" ? getVocabGradeConfig(submission.letterGrade) : null;
+            return (
+              <>
+                {vocabGradeCfg && (
+                  <span className={`inline-flex items-center px-3 py-1 rounded-xl text-xs font-black border shrink-0 ${vocabGradeCfg.badgeClass}`}>
+                    Grade: {vocabGradeCfg.grade} · {vocabGradeCfg.shortLabel}
+                  </span>
+                )}
+                <span className={`inline-flex items-center space-x-1.5 px-3 py-1 rounded-xl text-xs font-bold shrink-0 ${
+                  submission.status === "graded"
+                    ? "bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-800"
+                    : "bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400 border border-amber-100 dark:border-amber-800"
+                }`}>
+                  {submission.status === "graded" ? <CheckCircle className="h-3.5 w-3.5" /> : <Clock className="h-3.5 w-3.5" />}
+                  <span className="capitalize">{submission.status === "graded" ? "Graded & Reviewed" : "Pending Review"}</span>
+                </span>
+              </>
+            );
+          })() : (
             <span className="inline-flex items-center space-x-1.5 px-3 py-1 rounded-xl text-xs font-bold shrink-0 bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400 border border-red-200 dark:border-red-800">
               <AlertTriangle className="h-3.5 w-3.5 text-red-600 dark:text-red-400" />
               <span>⚠️ Missed Deadline</span>
@@ -121,14 +138,21 @@ function HistoryCardItem({ session, submission, wordsList, sessionDate }) {
                 {Array.isArray(submission.sentences) ? (
                   <div className="space-y-3">
                     {submission.sentences.map((item, idx) => {
-                      const isNeedsReview = item.status === "needs_review" || item.status === "flagged";
+                      const st = normalizeVocabSentenceStatus(item?.status);
+                      const isCopiedWrong = st === "copied_wrong";
+                      const isNeedsReview = st === "needs_review";
+                      const isCorrect = st === "correct" || (submission.status === "graded" && !submission.letterGrade && st === "pending");
+                      const hasNote = (isNeedsReview || isCopiedWrong) && item?.correction && !isRichTextEmpty(item.correction);
+
                       return (
                         <div
                           key={idx}
                           className={`p-4 rounded-2xl border transition-colors space-y-1.5 ${
-                            isNeedsReview
+                            isCopiedWrong
+                              ? "bg-rose-50/90 dark:bg-rose-950/40 border-rose-300 dark:border-rose-700/80 shadow-2xs"
+                              : isNeedsReview
                               ? "bg-amber-50/90 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700/80 shadow-2xs"
-                              : "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                              : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700"
                           }`}
                         >
                           <div className="flex items-center justify-between gap-2">
@@ -136,27 +160,50 @@ function HistoryCardItem({ session, submission, wordsList, sessionDate }) {
                               Word: <strong className="text-teal-600 dark:text-teal-400 font-black">{item.word}</strong>
                             </span>
                             {submission.status === "graded" && (
-                              isNeedsReview ? (
+                              isCopiedWrong ? (
+                                <span className="inline-flex items-center space-x-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 dark:bg-rose-900/60 text-rose-800 dark:text-rose-300 border border-rose-300 dark:border-rose-700">
+                                  <XCircle className="h-3 w-3 text-rose-600 dark:text-rose-400" />
+                                  <span>Copied / Wrong</span>
+                                </span>
+                              ) : isNeedsReview ? (
                                 <span className="inline-flex items-center space-x-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700">
                                   <AlertTriangle className="h-3 w-3 text-amber-600 dark:text-amber-400" />
                                   <span>Needs Review</span>
                                 </span>
-                              ) : (
+                              ) : isCorrect ? (
                                 <span className="inline-flex items-center space-x-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-700">
                                   <CheckCircle className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
                                   <span>Correct</span>
                                 </span>
-                              )
+                              ) : null
                             )}
                           </div>
                           <div className="text-xs font-medium text-slate-800 dark:text-slate-200 leading-relaxed">
                             <RichTextDisplay content={item?.sentence || ""} />
                           </div>
 
-                          {isNeedsReview && item?.correction && !isRichTextEmpty(item.correction) && (
-                            <div className="mt-2.5 p-3 rounded-xl bg-amber-100/80 dark:bg-amber-900/50 border border-amber-300/80 dark:border-amber-700/80 text-amber-900 dark:text-amber-100 space-y-1">
-                              <div className="flex items-center space-x-1.5 text-xs font-bold text-amber-800 dark:text-amber-200">
-                                <Lightbulb className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                          {hasNote && (
+                            <div
+                              className={`mt-2.5 p-3 rounded-xl border space-y-1 ${
+                                isCopiedWrong
+                                  ? "bg-rose-100/80 dark:bg-rose-900/50 border-rose-300/80 dark:border-rose-700/80 text-rose-900 dark:text-rose-100"
+                                  : "bg-amber-100/80 dark:bg-amber-900/50 border-amber-300/80 dark:border-amber-700/80 text-amber-900 dark:text-amber-100"
+                              }`}
+                            >
+                              <div
+                                className={`flex items-center space-x-1.5 text-xs font-bold ${
+                                  isCopiedWrong
+                                    ? "text-rose-800 dark:text-rose-200"
+                                    : "text-amber-800 dark:text-amber-200"
+                                }`}
+                              >
+                                <Lightbulb
+                                  className={`h-3.5 w-3.5 shrink-0 ${
+                                    isCopiedWrong
+                                      ? "text-rose-600 dark:text-rose-400"
+                                      : "text-amber-600 dark:text-amber-400"
+                                  }`}
+                                />
                                 <span>Teacher Note / Correction:</span>
                               </div>
                               <RichTextDisplay content={item.correction} className="text-xs pl-5" />
@@ -226,6 +273,7 @@ function HistoryCardItem({ session, submission, wordsList, sessionDate }) {
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [historyRange, setHistoryRange] = useState("7days"); // "7days" | "30days" | "all"
+  const [showVocabGuide, setShowVocabGuide] = useState(false);
 
   const norm = (s) => (s || "").toString().toLowerCase().trim();
 
@@ -433,6 +481,14 @@ function HistoryCardItem({ session, submission, wordsList, sessionDate }) {
             </select>
             <button
               type="button"
+              onClick={() => setShowVocabGuide((prev) => !prev)}
+              className="inline-flex items-center space-x-1.5 px-3 py-2 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-bold cursor-pointer"
+            >
+              <BookOpen className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" />
+              <span>{showVocabGuide ? "Hide Guide" : "Grading Guide"}</span>
+            </button>
+            <button
+              type="button"
               onClick={() => loadHistoryData(true)}
               disabled={isRefreshing}
               className="inline-flex items-center space-x-1 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-bold cursor-pointer disabled:opacity-60"
@@ -441,6 +497,10 @@ function HistoryCardItem({ session, submission, wordsList, sessionDate }) {
             </button>
           </div>
         </div>
+
+        {showVocabGuide && (
+          <VocabGradingGuide onClose={() => setShowVocabGuide(false)} />
+        )}
 
         {/* Content Body */}
         {isLoading ? (

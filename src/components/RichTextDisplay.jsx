@@ -16,7 +16,7 @@ export default function RichTextDisplay({
   if (hasHtmlTags(content)) {
     return (
       <div
-        className={`prose prose-sm max-w-none dark:prose-invert break-words [&>p]:my-1 [&>ul]:my-1 [&>ol]:my-1 prose-a:text-brand-600 dark:prose-a:text-brand-400 prose-a:underline ${fontClass} ${className}`}
+        className={`rich-text-display prose prose-sm max-w-none dark:prose-invert break-words [&>p]:my-1 [&>ul]:my-1 [&>ol]:my-1 prose-a:text-brand-600 dark:prose-a:text-brand-400 prose-a:underline ${fontClass} ${className}`}
         dangerouslySetInnerHTML={{ __html: sanitizeRichHtml(content) }}
       />
     );
