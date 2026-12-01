@@ -22,7 +22,12 @@ import { compressImageToBase64 } from "../components/ProfileSettingsModal";
 import RichTextInput from "../components/RichTextInput";
 import RichTextDisplay from "../components/RichTextDisplay";
 import DiarySketchPad from "../components/DiarySketchPad";
+import DiaryGradingGuide from "../components/DiaryGradingGuide";
 import ImageAnnotationCanvas from "../components/ImageAnnotationCanvas";
+import {
+  getDiaryGradeConfig,
+  resolveWritingModeForGrade
+} from "../utils/diaryGradingUtils";
 import {
   DEFAULT_ACADEMIC_CALENDAR,
   getTodayManilaYmd,
@@ -75,7 +80,8 @@ import {
   X,
   Type,
   Archive,
-  Loader2
+  Loader2,
+  HelpCircle
 } from "lucide-react";
 
 const MAX_DIARY_IMAGES = 3;
@@ -136,6 +142,7 @@ export default function StudentDashboard() {
   const [diarySuccessMsg, setDiarySuccessMsg] = useState("");
   const [isDiaryExpanded, setIsDiaryExpanded] = useState(false);
   const [isDiaryHistoryOpen, setIsDiaryHistoryOpen] = useState(false);
+  const [showStudentDiaryGuide, setShowStudentDiaryGuide] = useState(false);
 
   const toggleHandwritingFont = () => {
     setUseHandwritingFont((prev) => {
@@ -500,9 +507,13 @@ export default function StudentDashboard() {
       }
 
       const docId = `${user.id}-${todayStr}`;
+      const studentGradeVal = user?.gradeLevel || user?.grade || "";
+      const resolvedMode = resolveWritingModeForGrade(studentGradeVal);
       const payload = {
         studentId: user.id,
         studentName: formatStudentName(user),
+        gradeLevel: studentGradeVal,
+        writingMode: resolvedMode,
         mathTeacherId: mathTeacherId || 'unassigned',
         date: todayStr,
         text: hasText ? sanitizeRichHtml(diaryInput) : "",
@@ -605,6 +616,9 @@ export default function StudentDashboard() {
 
 
   const diaryExpDate = getTermFileExpirationDate(academicCalendar, activeTermLabel);
+  const studentGradeLabel = user?.gradeLevel || user?.grade || "";
+  const writingMode = resolveWritingModeForGrade(studentGradeLabel);
+  const isEssayMode = writingMode === "essay";
 
   return (
     <div className="space-y-6 animate-fade-in">
@@ -775,7 +789,7 @@ export default function StudentDashboard() {
                   className="inline-flex items-center space-x-1.5 px-3 py-1 rounded-xl bg-brand-50 hover:bg-brand-100 dark:bg-brand-900/30 text-brand-700 dark:text-brand-300 border border-brand-200 dark:border-brand-800 text-xs font-bold transition-all cursor-pointer"
                 >
                   <Pencil className="h-3 w-3" />
-                  <span>Write Daily Diary</span>
+                  <span>{isEssayMode ? "Write Daily Essay" : "Write Daily Diary"}</span>
                 </button>
               )}
 
@@ -823,7 +837,7 @@ export default function StudentDashboard() {
               <div>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100 font-heading">
-                    My Daily Diary
+                    {isEssayMode ? "My Daily Essay" : "My Daily Diary"}
                   </h2>
                   {diaryStreak > 0 && (
                     <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-full text-[11px] font-extrabold bg-amber-100/90 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
@@ -833,7 +847,9 @@ export default function StudentDashboard() {
                   )}
                 </div>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {todayStr} • Write, draw, or snap a photo
+                  {isEssayMode
+                    ? `${todayStr} • Write in your own words or attach a photo`
+                    : `${todayStr} • Share your day, draw, or snap a photo`}
                 </p>
               </div>
             </div>
@@ -855,6 +871,20 @@ export default function StudentDashboard() {
 
               <button
                 type="button"
+                onClick={() => setShowStudentDiaryGuide((prev) => !prev)}
+                title="How your diary is graded"
+                className={`inline-flex items-center space-x-1 px-2.5 py-1 rounded-xl border text-[11px] font-bold transition-colors cursor-pointer ${
+                  showStudentDiaryGuide
+                    ? "bg-brand-600 text-white border-brand-600"
+                    : "bg-white/85 hover:bg-white dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700"
+                }`}
+              >
+                <HelpCircle className="h-3 w-3" />
+                <span>Guide</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setIsDiaryHistoryOpen((prev) => !prev)}
                 className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-xl bg-white/85 hover:bg-white dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-[11px] font-bold transition-colors cursor-pointer"
               >
@@ -866,19 +896,44 @@ export default function StudentDashboard() {
             </div>
           </div>
 
+          {showStudentDiaryGuide && (
+            <div className="relative z-10">
+              <DiaryGradingGuide
+                mode={writingMode}
+                compact={true}
+                onClose={() => setShowStudentDiaryGuide(false)}
+              />
+            </div>
+          )}
+
           {/* Submitted Status Row */}
           {todayDiary && (
             <div className="flex flex-wrap items-center justify-between gap-2 relative z-10">
-              <span
-                className={`inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-xl text-[11px] font-bold ${
-                  todayDiary.status === "graded"
-                    ? "bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800"
-                    : "bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-800"
-                }`}
-              >
-                {todayDiary.status === "graded" ? <CheckCircle className="h-3.5 w-3.5" /> : <Clock className="h-3.5 w-3.5" />}
-                <span>{todayDiary.status === "graded" ? "Checked" : "Waiting for Review"}</span>
-              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span
+                  className={`inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-xl text-[11px] font-bold ${
+                    todayDiary.status === "graded"
+                      ? "bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800"
+                      : "bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-800"
+                  }`}
+                >
+                  {todayDiary.status === "graded" ? <CheckCircle className="h-3.5 w-3.5" /> : <Clock className="h-3.5 w-3.5" />}
+                  <span>{todayDiary.status === "graded" ? "Checked" : "Waiting for Review"}</span>
+                </span>
+
+                {todayDiary.status === "graded" && (() => {
+                  const cfg = getDiaryGradeConfig(todayDiary.letterGrade);
+                  if (!cfg) return null;
+                  return (
+                    <span
+                      title={`${cfg.percent}% — ${cfg.guide}`}
+                      className={`inline-flex items-center px-2.5 py-1 rounded-xl text-[11px] font-black border ${cfg.badgeClass}`}
+                    >
+                      Grade: {cfg.grade}
+                    </span>
+                  );
+                })()}
+              </div>
 
               {todayDiary.status === "pending" && (
                 <button
@@ -1001,7 +1056,11 @@ export default function StudentDashboard() {
                   minHeight={230}
                   value={diaryInput}
                   onChange={setDiaryInput}
-                  placeholder="Write about your day, what you learned, or a note for your teacher..."
+                  placeholder={
+                    isEssayMode
+                      ? "Write your essay or answer today's topic in your own words..."
+                      : "Tell us about your day, what you learned, or how you feel..."
+                  }
                 />
 
                 {/* Attached Draft Photos / Drawings */}
@@ -1097,7 +1156,13 @@ export default function StudentDashboard() {
                     className="inline-flex items-center space-x-1.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white px-5 py-2 text-xs font-bold shadow-md transition-all cursor-pointer disabled:opacity-50"
                   >
                     <Send className="h-3.5 w-3.5" />
-                    <span>{isSubmittingDiary ? "Saving..." : "Submit Diary"}</span>
+                    <span>
+                      {isSubmittingDiary
+                        ? "Saving..."
+                        : isEssayMode
+                        ? "Submit Essay"
+                        : "Submit Diary"}
+                    </span>
                   </button>
                 </div>
 
@@ -1134,15 +1199,29 @@ export default function StudentDashboard() {
                             <Calendar className="h-3.5 w-3.5 text-brand-500" />
                             <span>{entry.date || "Entry"}</span>
                           </span>
-                          <span
-                            className={`inline-flex items-center px-2 py-0.5 rounded-lg text-[10px] font-bold ${
-                              entry.status === "graded"
-                                ? "bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 border border-emerald-200/70 dark:border-emerald-800"
-                                : "bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400 border border-amber-200/70 dark:border-amber-800"
-                            }`}
-                          >
-                            {entry.status === "graded" ? "Checked" : "Pending"}
-                          </span>
+                          <div className="flex items-center gap-1.5">
+                            {entry.status === "graded" && (() => {
+                              const cfg = getDiaryGradeConfig(entry.letterGrade);
+                              if (!cfg) return null;
+                              return (
+                                <span
+                                  title={`${cfg.percent}% — ${cfg.guide}`}
+                                  className={`inline-flex items-center px-2 py-0.5 rounded-lg text-[10px] font-black border ${cfg.badgeClass}`}
+                                >
+                                  {cfg.grade}
+                                </span>
+                              );
+                            })()}
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded-lg text-[10px] font-bold ${
+                                entry.status === "graded"
+                                  ? "bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 border border-emerald-200/70 dark:border-emerald-800"
+                                  : "bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400 border border-amber-200/70 dark:border-amber-800"
+                              }`}
+                            >
+                              {entry.status === "graded" ? "Checked" : "Pending"}
+                            </span>
+                          </div>
                         </div>
 
                         {!isRichTextEmpty(entry.text) && (

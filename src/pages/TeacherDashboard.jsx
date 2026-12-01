@@ -18,6 +18,16 @@ import {
 } from "../utils/richTextUtils";
 import { isMediaExpired } from "../utils/mediaUtils";
 import {
+  DIARY_LETTER_GRADES,
+  DEFAULT_WRITING_COMMENT_TEMPLATES,
+  getDiaryGradesForMode,
+  getDiaryGradeConfig,
+  getDiaryGradeBucket,
+  resolveWritingModeForGrade,
+  resolveTeacherCommentTemplates
+} from "../utils/diaryGradingUtils";
+import DiaryGradingGuide from "../components/DiaryGradingGuide";
+import {
   DEFAULT_ACADEMIC_CALENDAR,
   getTodayManilaYmd,
   getActiveTermKey,
@@ -42,12 +52,18 @@ import {
   Bell,
   CheckSquare,
   RefreshCw,
-  Camera
+  Camera,
+  HelpCircle,
+  Plus,
+  Trash2,
+  RotateCcw,
+  Sparkles,
+  Settings2
 } from "lucide-react";
 
 export default function TeacherDashboard() {
   const navigate = useNavigate();
-  const { user } = useAuth();
+  const { user, refreshUser } = useAuth();
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const [teacherClasses, setTeacherClasses] = useState([]);
   const [isDataLoading, setIsDataLoading] = useState(false);
@@ -86,8 +102,21 @@ export default function TeacherDashboard() {
   const [isPendingDiariesLoading, setIsPendingDiariesLoading] = useState(false);
   const [selectedDiary, setSelectedDiary] = useState(null);
   const [diaryFeedbackText, setDiaryFeedbackText] = useState("");
+  const [diaryLetterGrade, setDiaryLetterGrade] = useState("A");
+  const [diaryReviewMode, setDiaryReviewMode] = useState("diary"); // "diary" | "essay"
+  const [showDiaryGuide, setShowDiaryGuide] = useState(false);
+  const [isManagingTemplates, setIsManagingTemplates] = useState(false);
+  const [teacherTemplates, setTeacherTemplates] = useState(() =>
+    resolveTeacherCommentTemplates(user?.diaryCommentTemplates)
+  );
+  const [newTemplateInput, setNewTemplateInput] = useState("");
+  const [isSavingTemplates, setIsSavingTemplates] = useState(false);
   const [isDiaryModalOpen, setIsDiaryModalOpen] = useState(false);
   const [isGradingDiary, setIsGradingDiary] = useState(false);
+
+  useEffect(() => {
+    setTeacherTemplates(resolveTeacherCommentTemplates(user?.diaryCommentTemplates));
+  }, [user?.diaryCommentTemplates]);
 
   // Graded Diaries Archive State
   const [rawGradedDiaries, setRawGradedDiaries] = useState([]);
@@ -282,14 +311,107 @@ export default function TeacherDashboard() {
 
   const loadPendingDiaries = () => { };
 
+  const getDiaryStudentMeta = (diary) => {
+    const matchedStudent = (rawEnrolledStudents || []).find(
+      (s) => s?.id === diary?.studentId || s?.uid === diary?.studentId
+    );
+    const gradeLabel =
+      diary?.gradeLevel || matchedStudent?.gradeLevel || matchedStudent?.grade || "";
+    const mode =
+      diary?.writingMode === "essay" || diary?.writingMode === "diary"
+        ? diary.writingMode
+        : resolveWritingModeForGrade(gradeLabel);
+    return { gradeLabel, mode };
+  };
+
   const handleOpenDiaryModal = (diary) => {
+    const { mode } = getDiaryStudentMeta(diary);
     setSelectedDiary(diary);
     setDiaryFeedbackText(diary.feedback || "");
+    setDiaryLetterGrade(diary.letterGrade || "A");
+    setDiaryReviewMode(mode);
     setDiaryImageAnnotations(diary.imageAnnotations || {});
+    setShowDiaryGuide(false);
+    setIsManagingTemplates(false);
+    setNewTemplateInput("");
     setIsDiaryModalOpen(true);
   };
 
   const [diaryImageAnnotations, setDiaryImageAnnotations] = useState({});
+
+  const handleInsertTemplateComment = (templateText) => {
+    const clean = String(templateText || "").trim();
+    if (!clean) return;
+    if (isRichTextEmpty(diaryFeedbackText)) {
+      setDiaryFeedbackText(`<p>${clean}</p>`);
+    } else {
+      setDiaryFeedbackText((prev) => `${prev}<p>${clean}</p>`);
+    }
+  };
+
+  const persistTeacherTemplates = async (nextTemplates, toastMsg = "Comment templates saved!") => {
+    const uid = user?.id || user?.uid;
+    setTeacherTemplates(nextTemplates);
+    if (!uid) return;
+    setIsSavingTemplates(true);
+    try {
+      await updateDoc(doc(db, "users", uid), {
+        diaryCommentTemplates: nextTemplates,
+        updatedAt: new Date().toISOString()
+      });
+      if (refreshUser) await refreshUser();
+      if (toastMsg) toast.success(toastMsg);
+    } catch (err) {
+      toast.error("Failed to save templates: " + err.message);
+    } finally {
+      setIsSavingTemplates(false);
+    }
+  };
+
+  const handleAddCustomTemplate = async () => {
+    const text = newTemplateInput.trim();
+    if (!text) return;
+    const bucket = getDiaryGradeBucket(diaryLetterGrade);
+    const modeBuckets = teacherTemplates[diaryReviewMode] || {};
+    const currentList = modeBuckets[bucket] || [];
+    const next = {
+      ...teacherTemplates,
+      [diaryReviewMode]: {
+        ...modeBuckets,
+        [bucket]: [...currentList, text]
+      }
+    };
+    setNewTemplateInput("");
+    await persistTeacherTemplates(next, "Added quick comment!");
+  };
+
+  const handleDeleteCustomTemplate = async (bucket, idxToRemove) => {
+    const modeBuckets = teacherTemplates[diaryReviewMode] || {};
+    const next = {
+      ...teacherTemplates,
+      [diaryReviewMode]: {
+        ...modeBuckets,
+        [bucket]: (modeBuckets[bucket] || []).filter((_, i) => i !== idxToRemove)
+      }
+    };
+    await persistTeacherTemplates(next, "Comment removed.");
+  };
+
+  const handleResetTemplatesForBucket = async (bucket) => {
+    const modeBuckets = teacherTemplates[diaryReviewMode] || {};
+    const modeDefaults = DEFAULT_WRITING_COMMENT_TEMPLATES[diaryReviewMode] || DEFAULT_WRITING_COMMENT_TEMPLATES.diary;
+    const next = {
+      ...teacherTemplates,
+      [diaryReviewMode]: {
+        ...modeBuckets,
+        [bucket]: [...(modeDefaults[bucket] || [])]
+      }
+    };
+    await persistTeacherTemplates(
+      next,
+      `Reset ${diaryReviewMode === "essay" ? "Essay" : "Diary"} Group ${bucket} comments to default.`
+    );
+  };
 
   const handleGradeDiarySubmit = async (e) => {
     e.preventDefault();
@@ -305,6 +427,8 @@ export default function TeacherDashboard() {
 
       await updateDoc(docRef, {
         status: "graded",
+        letterGrade: diaryLetterGrade,
+        writingMode: diaryReviewMode,
         feedback: cleanFeedback,
         imageAnnotations: diaryImageAnnotations
       });
@@ -312,11 +436,14 @@ export default function TeacherDashboard() {
       const currentTeacherUid = user?.id || user?.uid;
       if (currentTeacherUid) {
         invalidateCache(`teacher_graded_diaries_${currentTeacherUid}`);
+        invalidateCache(`teacher_diaries_${currentTeacherUid}`);
       }
       const updatedDiary = {
         ...selectedDiary,
         id: docId,
         status: "graded",
+        letterGrade: diaryLetterGrade,
+        writingMode: diaryReviewMode,
         feedback: cleanFeedback,
         imageAnnotations: diaryImageAnnotations
       };
@@ -325,7 +452,7 @@ export default function TeacherDashboard() {
         ...prev.filter((d) => (d.id || `${d.studentId}-${d.date}`) !== docId)
       ]);
 
-      toast.success("Feedback Updated!");
+      toast.success("Diary graded & feedback sent!");
       setIsDiaryModalOpen(false);
       setSelectedDiary(null);
       setDiaryFeedbackText("");
@@ -609,9 +736,22 @@ export default function TeacherDashboard() {
                     {pendingDiaries.map((diary) => {
                       const imgCount = Array.isArray(diary.images) ? diary.images.length : 0;
                       const preview = richTextToPlainPreview(diary.text, 90);
+                      const { gradeLabel, mode } = getDiaryStudentMeta(diary);
                       return (
                         <tr key={diary.id} className="hover:bg-slate-50/20 dark:hover:bg-slate-800/30">
-                          <td className="px-6 py-4 font-bold text-slate-800 dark:text-slate-100">{diary.studentName}</td>
+                          <td className="px-6 py-4 font-bold text-slate-800 dark:text-slate-100">
+                            <div>{diary.studentName}</div>
+                            <div className="flex items-center gap-1.5 mt-0.5">
+                              {gradeLabel && <span className="text-[10px] font-semibold text-slate-400">{gradeLabel}</span>}
+                              <span className={`px-1.5 py-0.2 rounded text-[9px] font-extrabold uppercase ${
+                                mode === "essay"
+                                  ? "bg-purple-50 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300"
+                                  : "bg-teal-50 dark:bg-teal-900/30 text-teal-700 dark:text-teal-300"
+                              }`}>
+                                {mode === "essay" ? "Essay" : "Diary"}
+                              </span>
+                            </div>
+                          </td>
                           <td className="px-6 py-4 font-mono text-slate-500">{diary.date}</td>
                           <td className="px-6 py-4 text-slate-600 dark:text-slate-300 max-w-md">
                             <div className="flex items-center gap-2">
@@ -694,24 +834,52 @@ export default function TeacherDashboard() {
             </div>
 
             {isGradedDiariesLoading ? (
-              <div className="py-12 text-center text-xs text-slate-400">Loading graded diaries/essays archive...</div>
+              <div className="py-12 text-center text-xs text-slate-400">Loading checked diaries...</div>
             ) : gradedDiaries.length > 0 ? (
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-50/50 dark:bg-slate-800/50 text-slate-400 dark:text-slate-500 uppercase tracking-wider font-bold text-[10px]">
                     <tr>
-                      <th className="px-6 py-3">Student Name</th>
+                      <th className="px-6 py-3">Student</th>
                       <th className="px-6 py-3">Date</th>
-                      <th className="px-6 py-3">Submitted Entry</th>
+                      <th className="px-6 py-3">Grade</th>
+                      <th className="px-6 py-3">Entry</th>
                       <th className="px-6 py-3">Teacher Feedback</th>
                       <th className="px-6 py-3 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-medium">
-                    {gradedDiaries.map((diary) => (
+                    {gradedDiaries.map((diary) => {
+                      const gCfg = getDiaryGradeConfig(diary.letterGrade);
+                      const { gradeLabel, mode } = getDiaryStudentMeta(diary);
+                      return (
                       <tr key={diary.id} className="hover:bg-slate-50/20 dark:hover:bg-slate-800/30">
-                        <td className="px-6 py-4 font-bold text-slate-800 dark:text-slate-100">{diary.studentName}</td>
+                        <td className="px-6 py-4 font-bold text-slate-800 dark:text-slate-100">
+                          <div>{diary.studentName}</div>
+                          <div className="flex items-center gap-1.5 mt-0.5">
+                            {gradeLabel && <span className="text-[10px] font-semibold text-slate-400">{gradeLabel}</span>}
+                            <span className={`px-1.5 py-0.2 rounded text-[9px] font-extrabold uppercase ${
+                              mode === "essay"
+                                ? "bg-purple-50 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300"
+                                : "bg-teal-50 dark:bg-teal-900/30 text-teal-700 dark:text-teal-300"
+                            }`}>
+                              {mode === "essay" ? "Essay" : "Diary"}
+                            </span>
+                          </div>
+                        </td>
                         <td className="px-6 py-4 font-mono text-slate-500">{diary.date}</td>
+                        <td className="px-6 py-4">
+                          {gCfg ? (
+                            <span
+                              title={`${gCfg.percent}% — ${gCfg.shortLabel}`}
+                              className={`inline-flex px-2.5 py-0.5 rounded-lg text-[11px] font-black border ${gCfg.badgeClass}`}
+                            >
+                              {gCfg.grade}
+                            </span>
+                          ) : (
+                            <span className="text-slate-400 text-[11px]">—</span>
+                          )}
+                        </td>
                         <td className="px-6 py-4 text-slate-600 dark:text-slate-300 max-w-xs truncate italic">
                           {richTextToPlainPreview(diary.text, 80) || (Array.isArray(diary.images) && diary.images.length > 0 ? `${diary.images.length} photo/drawing` : "—")}
                         </td>
@@ -724,17 +892,17 @@ export default function TeacherDashboard() {
                             className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-slate-200 dark:bg-slate-700 hover:bg-brand-600 hover:text-white text-slate-700 dark:text-slate-200 text-xs font-bold transition-all cursor-pointer"
                           >
                             <Pencil className="h-3.5 w-3.5" />
-                            <span>Edit Feedback</span>
+                            <span>Edit Grade & Feedback</span>
                           </button>
                         </td>
                       </tr>
-                    ))}
+                    );})}
                   </tbody>
                 </table>
               </div>
             ) : (
               <div className="py-12 text-center text-slate-400 text-xs italic">
-                No graded diaries/essays found for the selected date filter.
+                No checked diaries found for this date.
               </div>
             )}
           </div>
@@ -1174,10 +1342,11 @@ export default function TeacherDashboard() {
               </div>
               <div>
                 <h3 className="text-xl font-bold text-slate-950 dark:text-white font-heading">
-                  Review Student Diary
+                  Review Student {diaryReviewMode === "essay" ? "Essay" : "Diary"}
                 </h3>
                 <p className="text-xs text-slate-400">
                   {selectedDiary.studentName} • {selectedDiary.date}
+                  {getDiaryStudentMeta(selectedDiary).gradeLabel ? ` • ${getDiaryStudentMeta(selectedDiary).gradeLabel}` : ""}
                 </p>
               </div>
             </div>
@@ -1231,6 +1400,210 @@ export default function TeacherDashboard() {
             )}
 
             <form onSubmit={handleGradeDiarySubmit} className="space-y-4">
+              {/* Quick Letter Grade Selector + Everyday-English Grading Guide */}
+              {(() => {
+                const modeGrades = getDiaryGradesForMode(diaryReviewMode);
+                const activeCfg = getDiaryGradeConfig(diaryLetterGrade, diaryReviewMode) || modeGrades[1];
+                const activeBucket = getDiaryGradeBucket(diaryLetterGrade);
+                const modeTemplates = teacherTemplates[diaryReviewMode] || {};
+                const bucketTemplates = modeTemplates[activeBucket] || [];
+
+                return (
+                  <div className="space-y-3">
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <label className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">
+                            Quick Grade (A+ to F)
+                          </label>
+                          <div className="inline-flex items-center rounded-xl bg-slate-100 dark:bg-slate-800 p-0.5 text-[11px] font-bold">
+                            <button
+                              type="button"
+                              onClick={() => setDiaryReviewMode("diary")}
+                              className={`px-2.5 py-0.5 rounded-lg transition-colors cursor-pointer ${
+                                diaryReviewMode === "diary"
+                                  ? "bg-white dark:bg-slate-700 text-teal-600 dark:text-teal-300 shadow-2xs"
+                                  : "text-slate-500 dark:text-slate-400"
+                              }`}
+                            >
+                              Elementary Diary
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDiaryReviewMode("essay")}
+                              className={`px-2.5 py-0.5 rounded-lg transition-colors cursor-pointer ${
+                                diaryReviewMode === "essay"
+                                  ? "bg-white dark:bg-slate-700 text-purple-600 dark:text-purple-300 shadow-2xs"
+                                  : "text-slate-500 dark:text-slate-400"
+                              }`}
+                            >
+                              Middle / HS Essay
+                            </button>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setShowDiaryGuide((prev) => !prev)}
+                          className="inline-flex items-center space-x-1 text-[11px] font-bold text-brand-600 dark:text-brand-400 hover:underline cursor-pointer"
+                        >
+                          <HelpCircle className="h-3.5 w-3.5" />
+                          <span>{showDiaryGuide ? "Hide Guide" : "Grading Guide"}</span>
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5">
+                        {modeGrades.map((g) => {
+                          const isSelected = diaryLetterGrade === g.grade;
+                          return (
+                            <button
+                              key={g.grade}
+                              type="button"
+                              onClick={() => setDiaryLetterGrade(g.grade)}
+                              title={`${g.grade} (${g.percent}%) — ${g.guide}`}
+                              className={`px-3 py-1.5 rounded-xl text-xs font-black border transition-all cursor-pointer ${
+                                isSelected
+                                  ? `${g.badgeClass} ring-2 ring-brand-500 ring-offset-1 dark:ring-offset-slate-900 scale-105 shadow-xs`
+                                  : "bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-brand-300"
+                              }`}
+                            >
+                              {g.grade}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 text-xs flex items-center gap-2">
+                        <span className={`px-2 py-0.5 rounded-lg text-[11px] font-black border shrink-0 ${activeCfg.badgeClass}`}>
+                          {activeCfg.grade} • {activeCfg.percent}%
+                        </span>
+                        <span className="text-slate-600 dark:text-slate-300 font-medium">
+                          {activeCfg.guide}
+                        </span>
+                      </div>
+                    </div>
+
+                    {showDiaryGuide && (
+                      <DiaryGradingGuide
+                        mode={diaryReviewMode}
+                        activeGrade={diaryLetterGrade}
+                        onSelectGrade={(g) => setDiaryLetterGrade(g)}
+                        onClose={() => setShowDiaryGuide(false)}
+                      />
+                    )}
+
+                    {/* Quick Comment Templates (Clickable + Teacher-Editable per Mode) */}
+                    <div className="space-y-2 p-3.5 rounded-2xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-700/80">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center space-x-1.5 text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                          <Sparkles className="h-3.5 w-3.5 text-brand-500" />
+                          <span>
+                            Quick Comments ({diaryReviewMode === "essay" ? "Essay" : "Diary"} • Group {activeBucket}) — click to add, then edit below
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setIsManagingTemplates((prev) => !prev)}
+                          className="inline-flex items-center space-x-1 text-[11px] font-bold text-slate-500 hover:text-brand-600 dark:text-slate-400 dark:hover:text-brand-400 cursor-pointer"
+                        >
+                          <Settings2 className="h-3.5 w-3.5" />
+                          <span>{isManagingTemplates ? "Done Editing" : "Edit Templates"}</span>
+                        </button>
+                      </div>
+
+                      {!isManagingTemplates ? (
+                        <div className="flex flex-wrap gap-1.5">
+                          {bucketTemplates.length > 0 ? (
+                            bucketTemplates.map((tmpl, idx) => (
+                              <button
+                                key={idx}
+                                type="button"
+                                onClick={() => handleInsertTemplateComment(tmpl)}
+                                className="text-left px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-brand-50 dark:hover:bg-brand-900/30 border border-slate-200 dark:border-slate-700 hover:border-brand-300 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+                              >
+                                + {tmpl}
+                              </button>
+                            ))
+                          ) : (
+                            <span className="text-xs text-slate-400 italic">
+                              No saved comments here yet. Click Edit Templates to add one.
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="space-y-2 pt-1">
+                          {bucketTemplates.map((tmpl, idx) => (
+                            <div key={idx} className="flex items-center gap-2">
+                              <input
+                                type="text"
+                                value={tmpl}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setTeacherTemplates((prev) => ({
+                                    ...prev,
+                                    [diaryReviewMode]: {
+                                      ...(prev[diaryReviewMode] || {}),
+                                      [activeBucket]: ((prev[diaryReviewMode] || {})[activeBucket] || []).map((item, i) =>
+                                        i === idx ? val : item
+                                      )
+                                    }
+                                  }));
+                                }}
+                                onBlur={() => persistTeacherTemplates(teacherTemplates, "")}
+                                className="flex-1 text-xs font-medium rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-slate-800 dark:text-slate-100 outline-none focus:border-brand-500"
+                              />
+                              <button
+                                type="button"
+                                disabled={isSavingTemplates}
+                                onClick={() => handleDeleteCustomTemplate(activeBucket, idx)}
+                                title="Delete comment"
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          ))}
+
+                          <div className="flex items-center gap-2 pt-1">
+                            <input
+                              type="text"
+                              value={newTemplateInput}
+                              onChange={(e) => setNewTemplateInput(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.preventDefault();
+                                  handleAddCustomTemplate();
+                                }
+                              }}
+                              placeholder={`Add a new comment for Group ${activeBucket}...`}
+                              className="flex-1 text-xs font-medium rounded-xl border border-dashed border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-1.5 text-slate-800 dark:text-slate-100 outline-none focus:border-brand-500"
+                            />
+                            <button
+                              type="button"
+                              disabled={!newTemplateInput.trim() || isSavingTemplates}
+                              onClick={handleAddCustomTemplate}
+                              className="inline-flex items-center space-x-1 px-3 py-1.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                              <span>Add</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isSavingTemplates}
+                              onClick={() => handleResetTemplatesForBucket(activeBucket)}
+                              title="Reset this group back to default everyday comments"
+                              className="inline-flex items-center space-x-1 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                            >
+                              <RotateCcw className="h-3 w-3" />
+                              <span>Reset</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
+
               <div>
                 <label className="block text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider mb-1.5">
                   Teacher Feedback
@@ -1240,7 +1613,7 @@ export default function TeacherDashboard() {
                   minHeight={96}
                   value={diaryFeedbackText}
                   onChange={setDiaryFeedbackText}
-                  placeholder="Write encouraging feedback or corrections..."
+                  placeholder="Write your feedback or pick a quick comment above and edit it..."
                 />
               </div>
 
