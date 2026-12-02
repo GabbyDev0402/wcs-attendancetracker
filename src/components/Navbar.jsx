@@ -1,5 +1,5 @@
 import React, { useState, useRef } from "react";
-import { Link, NavLink, useNavigate } from "react-router-dom";
+import { Link, NavLink, useNavigate, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import ActiveTermBadge from "./ActiveTermBadge";
 import ProfileSettingsModal from "./ProfileSettingsModal";
@@ -8,10 +8,22 @@ import { Menu, X, CalendarCheck, BarChart3, ClipboardCheck, LogOut, Users, BookO
 export default function Navbar() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const [isOpen, setIsOpen] = useState(false);
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const navContainerRef = useRef(null);
   const canEditProfile = user?.role === "teacher" || user?.role === "admin";
+  const handleNavbarTermClick =
+    user?.role === "admin"
+      ? () => {
+          setIsOpen(false);
+          if (location.pathname !== "/admin") {
+            navigate("/admin?editTerm=1");
+          } else {
+            window.dispatchEvent(new CustomEvent("wsi:open-term-calendar"));
+          }
+        }
+      : null;
 
   const [theme, setTheme] = useState(() => {
     if (typeof window !== "undefined") {
@@ -130,7 +142,7 @@ export default function Navbar() {
           <div className="hidden md:flex md:items-center space-x-2 lg:space-x-3 shrink-0 ml-auto">
             {user ? (
               <div className="flex items-center space-x-2 lg:space-x-3">
-                <ActiveTermBadge variant="navbar" />
+                <ActiveTermBadge variant="navbar" onClick={handleNavbarTermClick} />
                 <button
                   onClick={toggleTheme}
                   className="p-1.5 rounded-full text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800 transition-colors cursor-pointer"
@@ -227,7 +239,7 @@ export default function Navbar() {
           {user ? (
             <>
               <div className="px-4 pt-1 pb-2">
-                <ActiveTermBadge variant="navbar" />
+                <ActiveTermBadge variant="navbar" onClick={handleNavbarTermClick} />
               </div>
               {navItems.map((item) => {
                 const Icon = item.icon;

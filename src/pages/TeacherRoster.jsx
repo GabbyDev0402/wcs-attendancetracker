@@ -275,7 +275,7 @@ export default function TeacherRoster() {
 
         {isDataLoading ? (
           <div className="py-16 text-center text-slate-400 dark:text-slate-500 text-xs transition-colors">
-            Querying Firestore database records...
+            Loading students...
           </div>
         ) : filteredRoster.length > 0 ? (
           <div className="overflow-x-auto">

@@ -577,7 +577,7 @@ export default function AttendanceLog() {
       {/* Constraints States */}
       {isDataLoading ? (
         <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-2xl p-12 text-center text-slate-450 dark:text-slate-400 shadow-sm flex flex-col items-center justify-center transition-colors">
-          Querying roster database from Firestore...
+          Loading class roster...
         </div>
       ) : isFutureDate ? (
         <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-2xl p-12 text-center text-slate-400 dark:text-slate-500 shadow-sm flex flex-col items-center justify-center space-y-3 transition-colors">
@@ -795,7 +795,7 @@ export default function AttendanceLog() {
             <div className="bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-700/50 rounded-2xl p-4 flex items-start space-x-2.5 transition-colors">
               <AlertCircle className="h-4 w-4 text-slate-400 dark:text-slate-500 shrink-0 mt-0.5 transition-colors" />
               <p className="text-[10px] leading-relaxed text-slate-400 dark:text-slate-500 font-medium transition-colors">
-                Attendance records are securely synchronized to Firestore. You can always view or edit historical logs by picking a different date.
+                Pick any date above to view or edit past attendance.
               </p>
             </div>
           </div>

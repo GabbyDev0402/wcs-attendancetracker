@@ -6,7 +6,6 @@ import { cachedQuery, invalidateCache } from "../utils/firestoreCache";
 import { useAuth } from "../context/AuthContext";
 import { toast } from "../context/FeedbackContext";
 import { formatStudentName, formatTime12Hour, formatScheduleString } from "../utils/helpers";
-import ActiveTermBadge from "../components/ActiveTermBadge";
 import ProfileSettingsModal from "../components/ProfileSettingsModal";
 import RichTextInput from "../components/RichTextInput";
 import RichTextDisplay from "../components/RichTextDisplay";
@@ -655,13 +654,9 @@ export default function TeacherDashboard() {
             <h1 className="text-3xl font-bold tracking-tight text-slate-900 dark:text-white font-heading transition-colors">
               Good day, {user?.name || "Teacher"}
             </h1>
-            <p className="text-sm text-slate-500 dark:text-slate-400 mt-1 transition-colors">
-              Here is your daily schedule, classroom assessments, and academic overview.
-            </p>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          <ActiveTermBadge variant="hero" />
           <div className="text-xs font-semibold bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 text-slate-500 dark:text-slate-400 rounded-xl px-4 py-2.5 shadow-sm flex items-center space-x-2 transition-colors">
             <Calendar className="h-4 w-4 text-brand-500" />
             <span>Today: {new Date().toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}</span>
@@ -1025,7 +1020,6 @@ export default function TeacherDashboard() {
                   <h2 className="text-xl font-bold text-slate-800 dark:text-slate-100 font-heading transition-colors">
                     📅 Today's Timetable ({todayWeekday})
                   </h2>
-                  <p className="text-xs text-slate-400 dark:text-slate-500 mt-0.5 transition-colors">Classes scheduled chronologically for today.</p>
                 </div>
                 {stats.pendingToday > 0 && (
                   <div className="flex items-center space-x-1.5 text-xs text-amber-600 dark:text-amber-500 font-semibold bg-amber-50 dark:bg-amber-900/30 px-2.5 py-1 rounded-lg transition-colors">

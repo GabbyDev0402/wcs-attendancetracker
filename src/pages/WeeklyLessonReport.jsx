@@ -247,7 +247,7 @@ export default function WeeklyLessonReport() {
 
         {isDataLoading ? (
           <div className="py-16 text-center text-slate-400 dark:text-slate-500 text-xs transition-colors">
-            Fetching lesson logs from Firestore...
+            Loading lesson logs...
           </div>
         ) : sortedDates.length > 0 ? (
           <div className="overflow-x-auto">
