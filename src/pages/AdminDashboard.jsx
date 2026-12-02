@@ -1,11 +1,12 @@
 import React, { useState, useEffect, useRef } from "react";
+import { useSearchParams } from "react-router-dom";
 import { auth, db, provisionUserSecondary, generateStudentAccount } from "../firebase/config";
 import { collection, query, where, getDocs, getCountFromServer, doc, updateDoc, deleteDoc, onSnapshot, arrayUnion, arrayRemove } from "firebase/firestore";
 import { sendPasswordResetEmail } from "firebase/auth";
 import { useAuth } from "../context/AuthContext";
 import { toast, confirmDialog } from "../context/FeedbackContext";
 import AdminLessonPlansTab from "../components/AdminLessonPlansTab";
-import ActiveTermBadge from "../components/ActiveTermBadge";
+import AdminAttendanceReportsTab from "../components/AdminAttendanceReportsTab";
 import { formatStudentName, formatScheduleString } from "../utils/helpers";
 import {
   DEFAULT_ACADEMIC_CALENDAR,
@@ -66,7 +67,8 @@ import {
   Eye,
   Layers,
   AlertTriangle,
-  FileSpreadsheet
+  FileSpreadsheet,
+  BarChart3
 } from "lucide-react";
 
 // Categorized options for Grade levels (Standard & ESL)
@@ -413,18 +415,40 @@ export default function AdminDashboard() {
   const todayStr = getTodayManilaYmd();
   const [academicCalendar, setAcademicCalendar] = useState(DEFAULT_ACADEMIC_CALENDAR);
   const activeTermLabel = getActiveTermLabel(academicCalendar, todayStr);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const academicCalendarRef = useRef(academicCalendar);
+  academicCalendarRef.current = academicCalendar;
   const [isTermCalendarModalOpen, setIsTermCalendarModalOpen] = useState(false);
   const [calendarDraft, setCalendarDraft] = useState(DEFAULT_ACADEMIC_CALENDAR);
   const [isSavingCalendar, setIsSavingCalendar] = useState(false);
   const hasManualReportFilterRef = useRef(false);
   const hasManualComplianceFilterRef = useRef(false);
 
-  // Subtle R2 Media Storage & Cleanup Quick-Check State
+  // Storage & Cleanup Modal State
   const [isStorageModalOpen, setIsStorageModalOpen] = useState(false);
   const [storageSummary, setStorageSummary] = useState(null);
   const [isLoadingStorage, setIsLoadingStorage] = useState(false);
   const [cleanupPreview, setCleanupPreview] = useState(null);
   const [isRunningCleanup, setIsRunningCleanup] = useState(false);
+
+  useEffect(() => {
+    const openCalendarFromNavbar = () => {
+      setCalendarDraft(academicCalendarRef.current);
+      setIsTermCalendarModalOpen(true);
+    };
+    window.addEventListener("wsi:open-term-calendar", openCalendarFromNavbar);
+    return () => window.removeEventListener("wsi:open-term-calendar", openCalendarFromNavbar);
+  }, []);
+
+  useEffect(() => {
+    if (searchParams.get("editTerm") === "1") {
+      setCalendarDraft(academicCalendarRef.current);
+      setIsTermCalendarModalOpen(true);
+      const next = new URLSearchParams(searchParams);
+      next.delete("editTerm");
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
 
   const handleOpenStorageModal = async () => {
     setIsStorageModalOpen(true);
@@ -435,7 +459,7 @@ export default function AdminDashboard() {
       const summary = await fetchR2StorageSummary();
       setStorageSummary(summary);
     } catch (err) {
-      toast.error(err.message || "Failed to fetch R2 storage summary.");
+      toast.error(err.message || "Could not load storage info.");
     } finally {
       setIsLoadingStorage(false);
     }
@@ -3004,14 +3028,6 @@ export default function AdminDashboard() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          <ActiveTermBadge
-            variant="hero"
-            calendar={academicCalendar}
-            onClick={() => {
-              setCalendarDraft(academicCalendar);
-              setIsTermCalendarModalOpen(true);
-            }}
-          />
           {activeTab === "teachers" && (
             <button
               onClick={() => setIsModalOpen(true)}
@@ -3167,6 +3183,18 @@ export default function AdminDashboard() {
               {pendingLessonPlansCount}
             </span>
           )}
+        </button>
+
+        <button
+          onClick={() => setActiveTab("attendance")}
+          className={`pb-3 text-sm font-bold flex items-center space-x-2 border-b-2 transition-all cursor-pointer shrink-0 ${
+            activeTab === "attendance"
+              ? "border-brand-600 dark:border-brand-400 text-brand-600 dark:text-brand-400"
+              : "border-transparent text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
+          }`}
+        >
+          <BarChart3 className="h-4 w-4" />
+          <span>Attendance</span>
         </button>
       </div>
 
@@ -3827,7 +3855,7 @@ export default function AdminDashboard() {
                 onClick={loadAcademicData}
                 disabled={isAcademicLoading}
                 className="inline-flex items-center space-x-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 px-3.5 py-2.5 text-xs font-bold shadow-xs transition-all cursor-pointer disabled:opacity-50"
-                title="Reload latest exam submissions from Firestore"
+                title="Refresh exam scores"
               >
                 <RefreshCw className={`h-4 w-4 ${isAcademicLoading ? "animate-spin text-brand-600" : ""}`} />
                 <span>{isAcademicLoading ? "Refreshing..." : "Refresh"}</span>
@@ -4640,6 +4668,14 @@ export default function AdminDashboard() {
         />
       )}
 
+      {/* TAB 6: MONTHLY ATTENDANCE REPORTS */}
+      {activeTab === "attendance" && (
+        <AdminAttendanceReportsTab
+          teachers={teachers}
+          students={students}
+        />
+      )}
+
       {/* Subtle Admin Footer Quick-Check */}
       <div className="pt-4 border-t border-slate-200/70 dark:border-slate-800/70 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 dark:text-slate-500 print:hidden">
         <span>WSI Admin Console • {academicCalendar?.academicYear || "SY 2026-2027"}</span>
@@ -4648,7 +4684,7 @@ export default function AdminDashboard() {
           onClick={handleOpenStorageModal}
           className="inline-flex items-center space-x-1.5 text-slate-400 hover:text-brand-600 dark:hover:text-brand-400 font-semibold transition-colors cursor-pointer"
         >
-          <span>R2 Media Storage &amp; Cleanup</span>
+          <span>File Storage &amp; Cleanup</span>
         </button>
       </div>
 
@@ -5635,7 +5671,7 @@ export default function AdminDashboard() {
                   <CheckCircle className="h-7 w-7" />
                 </div>
                 <h4 className="text-sm font-bold text-slate-800 dark:text-slate-100">Student Profile Updated!</h4>
-                <p className="text-xs text-slate-400">Demographic fields updated in Firestore master directory.</p>
+                <p className="text-xs text-slate-400">Student details saved.</p>
               </div>
             ) : (
               <form onSubmit={handleSaveStudentProfile} className="space-y-4">
@@ -5891,10 +5927,10 @@ export default function AdminDashboard() {
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3.5">
               <div>
                 <h3 className="text-base font-bold text-slate-900 dark:text-white font-heading">
-                  Cloudflare R2 Storage &amp; Auto-Cleanup
+                  File Storage &amp; Cleanup
                 </h3>
                 <p className="text-[11px] text-slate-400 mt-0.5">
-                  Bucket: <span className="font-mono font-bold text-slate-600 dark:text-slate-300">washingtonschool</span> • Cron runs daily at 2:00 AM Manila (Term End + 14 days)
+                  Old student files clear automatically 14 days after each term ends.
                 </p>
               </div>
               <button
@@ -5908,11 +5944,11 @@ export default function AdminDashboard() {
 
             {!isMediaWorkerConfigured() ? (
               <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200">
-                `VITE_MEDIA_WORKER_URL` is not configured in environment variables yet.
+                File storage is not set up yet.
               </div>
             ) : isLoadingStorage ? (
               <div className="py-10 text-center text-xs text-slate-400">
-                Checking R2 bucket metrics...
+                Checking storage...
               </div>
             ) : storageSummary ? (
               <div className="space-y-4">

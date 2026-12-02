@@ -130,7 +130,7 @@ export const LESSON_PLAN_STATUS_META = {
       "bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700"
   },
   submitted: {
-    label: "Shared to Portal",
+    label: "Submitted",
     badgeClass:
       "bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-900/30 dark:text-blue-300 dark:border-blue-800/60"
   },

@@ -58,8 +58,6 @@ import {
   History
 } from "lucide-react";
 
-const NOTICE_STORAGE_KEY = "wsi_lesson_plan_notice_dismissed";
-
 export default function ClassLessonPlanTab({ classId, classInfo, user, initialWeek }) {
   const currentMonday = useMemo(() => getMondayISO(new Date()), []);
   const nextMonday = useMemo(() => shiftWeekISO(currentMonday, 1), [currentMonday]);
@@ -87,13 +85,6 @@ export default function ClassLessonPlanTab({ classId, classInfo, user, initialWe
   const [isDirty, setIsDirty] = useState(false);
 
   const [viewMode, setViewMode] = useState("grid"); // "grid" | "cards"
-  const [noticeDismissed, setNoticeDismissed] = useState(() => {
-    try {
-      return localStorage.getItem(NOTICE_STORAGE_KEY) === "true";
-    } catch {
-      return false;
-    }
-  });
 
   // Smart Paste modal state
   const [showSmartPaste, setShowSmartPaste] = useState(false);
@@ -236,24 +227,6 @@ export default function ClassLessonPlanTab({ classId, classInfo, user, initialWe
       if (!ok) return;
     }
     setSelectedWeekStart(normalized);
-  };
-
-  const handleDismissNotice = () => {
-    setNoticeDismissed(true);
-    try {
-      localStorage.setItem(NOTICE_STORAGE_KEY, "true");
-    } catch {
-      // Ignore storage error
-    }
-  };
-
-  const handleReopenNotice = () => {
-    setNoticeDismissed(false);
-    try {
-      localStorage.removeItem(NOTICE_STORAGE_KEY);
-    } catch {
-      // Ignore storage error
-    }
   };
 
   const updateMetaField = (field, value) => {
@@ -519,7 +492,7 @@ export default function ClassLessonPlanTab({ classId, classInfo, user, initialWe
       await loadSavedHistory();
 
       if (targetStatus === "submitted") {
-        toast.success("Lesson plan saved & shared to the Admin Portal!");
+        toast.success("Lesson plan submitted!");
       } else {
         toast.success("Lesson plan draft saved!");
       }
@@ -628,42 +601,6 @@ export default function ClassLessonPlanTab({ classId, classInfo, user, initialWe
 
   return (
     <div className="space-y-6 animate-fade-in">
-      {/* Optional Portal Notice Banner */}
-      {!noticeDismissed ? (
-        <div className="p-4 rounded-2xl bg-brand-50/80 dark:bg-brand-950/40 border border-brand-200/80 dark:border-brand-800/60 flex items-start justify-between gap-4 text-xs sm:text-sm text-brand-900 dark:text-brand-200">
-          <div className="flex items-start space-x-3">
-            <Info className="h-5 w-5 text-brand-600 dark:text-brand-400 shrink-0 mt-0.5" />
-            <p className="leading-relaxed">
-              <span className="font-bold">Optional Convenience Tool — </span>
-              Draft, save, and export your pre-filled IB Lesson Plan (<code>.xlsx</code>) anytime.{" "}
-              <span className="font-semibold">
-                Official weekly submission is still done by sending your exported Excel file to Admin via Zoom or uploading it to the dedicated Google Drive.
-              </span>{" "}
-              Saving or sharing here is optional and also lets Admin preview or download it in the portal.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={handleDismissNotice}
-            className="p-1 rounded-lg text-brand-600 dark:text-brand-300 hover:bg-brand-100 dark:hover:bg-brand-900/50 transition-colors cursor-pointer shrink-0"
-            title="Dismiss notice"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-      ) : (
-        <div className="flex justify-end">
-          <button
-            type="button"
-            onClick={handleReopenNotice}
-            className="inline-flex items-center space-x-1.5 text-xs font-semibold text-slate-400 hover:text-brand-600 dark:hover:text-brand-400 transition-colors cursor-pointer"
-          >
-            <Info className="h-3.5 w-3.5" />
-            <span>Note: Official submission remains via Zoom or dedicated Google Drive</span>
-          </button>
-        </div>
-      )}
-
       {/* Week Selector & Primary Action Header */}
       <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-3xl p-5 sm:p-6 shadow-sm space-y-5">
         <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4">
@@ -761,13 +698,13 @@ export default function ClassLessonPlanTab({ classId, classInfo, user, initialWe
               onClick={() => handleSaveToFirestore("submitted")}
               disabled={isSaving || isLoadingWeek}
               className="inline-flex items-center space-x-2 px-3.5 py-2.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs sm:text-sm font-bold shadow-xs transition-all cursor-pointer disabled:opacity-60"
-              title="Optionally share this week's plan to the Admin Dashboard"
+              title="Submit this week's lesson plan for Admin review"
             >
               <Send className="h-4 w-4" />
               <span>
                 {plan.status === "submitted" || plan.status === "reviewed"
-                  ? "Update Shared Plan"
-                  : "Share to Portal (Optional)"}
+                  ? "Update Submission"
+                  : "Submit Plan"}
               </span>
             </button>
 
@@ -803,15 +740,9 @@ export default function ClassLessonPlanTab({ classId, classInfo, user, initialWe
           </div>
         )}
 
-        {/* Pre-filled IB Template Metadata Card */}
+        {/* Header Details */}
         <div className="pt-4 border-t border-slate-100 dark:border-slate-800">
-          <div className="flex items-center justify-between mb-3">
-            <div className="flex items-center space-x-2">
-              <Sparkles className="h-4 w-4 text-brand-600 dark:text-brand-400" />
-              <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                Pre-Filled Template Header Info
-              </h3>
-            </div>
+          <div className="flex items-center justify-end mb-2">
             <button
               type="button"
               onClick={handleResetDefaults}
@@ -984,10 +915,7 @@ export default function ClassLessonPlanTab({ classId, classInfo, user, initialWe
         </div>
       ) : viewMode === "grid" ? (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-sm overflow-hidden">
-          <div className="px-5 py-3 bg-slate-50/70 dark:bg-slate-800/40 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-            <span className="font-semibold">
-              Tip: You can copy &amp; paste multi-cell blocks directly from Google Sheets or Excel into any green cell below.
-            </span>
+          <div className="px-5 py-2.5 bg-slate-50/70 dark:bg-slate-800/40 border-b border-slate-200 dark:border-slate-800 flex items-center justify-end text-xs text-slate-500 dark:text-slate-400">
             <span className="font-bold text-slate-600 dark:text-slate-300">
               {filledCount} / {plan.sessionCount} Sessions Populated
             </span>

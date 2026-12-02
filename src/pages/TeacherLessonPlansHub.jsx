@@ -215,14 +215,6 @@ export default function TeacherLessonPlansHub() {
         </button>
       </div>
 
-      {/* Subtle Optional Submission Notice */}
-      <div className="p-3.5 rounded-2xl bg-brand-50/75 dark:bg-brand-950/35 border border-brand-200/75 dark:border-brand-800/60 flex items-center space-x-3 text-xs text-brand-900 dark:text-brand-200">
-        <Info className="h-4 w-4 text-brand-600 dark:text-brand-400 shrink-0" />
-        <span>
-          <span className="font-bold">Official submission remains via Zoom or dedicated Google Drive:</span> Use this hub to jump into any class&apos;s weekly editor or download your pre-filled IB <code>.xlsx</code> files in one click.
-        </span>
-      </div>
-
       {/* Week Switcher & Batch Export Control Card */}
       <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-3xl p-5 sm:p-6 shadow-sm space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">

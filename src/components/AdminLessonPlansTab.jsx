@@ -39,7 +39,7 @@ export default function AdminLessonPlansTab({
 
   const [plans, setPlans] = useState([]);
   const [isLoading, setIsLoading] = useState(false);
-  const [weekFilter, setWeekFilter] = useState("all");
+  const [weekFilter, setWeekFilter] = useState("this_week");
   const [teacherFilter, setTeacherFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -228,14 +228,8 @@ export default function AdminLessonPlansTab({
       <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-3xl p-6 shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100 font-heading">
-            IB Weekly Lesson Plans
+            Weekly Lesson Plans
           </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 flex items-center space-x-1.5">
-            <Info className="h-3.5 w-3.5 text-brand-500 shrink-0" />
-            <span>
-              Optional teacher submissions &amp; drafts saved in the portal (official weekly submission remains via Zoom or dedicated Google Drive).
-            </span>
-          </p>
         </div>
 
         <button
@@ -253,7 +247,7 @@ export default function AdminLessonPlansTab({
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-2xl p-4 shadow-sm">
           <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-            Total Saved Plans
+            Total Plans
           </div>
           <div className="text-2xl font-black text-slate-900 dark:text-white mt-1 font-heading">
             {kpis.total}
@@ -262,7 +256,7 @@ export default function AdminLessonPlansTab({
 
         <div className="bg-white dark:bg-slate-900 border border-blue-100 dark:border-blue-900/40 rounded-2xl p-4 shadow-sm">
           <div className="text-[11px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">
-            Shared / Awaiting Review
+            Submitted
           </div>
           <div className="text-2xl font-black text-blue-700 dark:text-blue-300 mt-1 font-heading">
             {kpis.submitted}
@@ -336,10 +330,10 @@ export default function AdminLessonPlansTab({
             className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-500"
           >
             <option value="all">All Statuses</option>
-            <option value="submitted">Shared / Awaiting Review</option>
+            <option value="submitted">Submitted</option>
             <option value="reviewed">Reviewed</option>
             <option value="needs_revision">Needs Revision</option>
-            <option value="draft">Drafts</option>
+            <option value="draft">Draft</option>
           </select>
         </div>
 

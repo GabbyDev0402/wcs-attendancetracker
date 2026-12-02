@@ -469,7 +469,7 @@ export default function MonthlyReports() {
               Monthly Attendance Reports
             </h1>
             <p className="text-xs text-slate-400 dark:text-slate-500 mt-0.5 transition-colors">
-              Review aggregate instruction loss and performance rates.
+              Monthly class attendance summary, CSV export, and printable reports.
             </p>
           </div>
         </div>
@@ -615,7 +615,7 @@ export default function MonthlyReports() {
         <div className="grid grid-cols-1 gap-6">
           {isDataLoading ? (
             <div className="py-16 text-center text-slate-400 dark:text-slate-500 text-xs transition-colors">
-              Calculating report statistics from Firestore sessions...
+              Loading report...
             </div>
           ) : hasAnyData ? (
             <>
