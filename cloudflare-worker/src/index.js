@@ -68,13 +68,15 @@ function getCorsHeaders(request, env) {
     .filter(Boolean);
   const allowedSet = new Set([...DEFAULT_ALLOWED_ORIGINS, ...extraOrigins]);
 
-  // Allow any *.netlify.app preview deploy for this school or exact allowlisted origins
+  // Allow any *.netlify.app preview deploy for this school, local dev ports, or exact allowlisted origins
   const isNetlifyPreview =
     origin.startsWith("https://") &&
     origin.endsWith(".netlify.app") &&
     origin.includes("wcsattendancetracker");
+  const isLocalDev = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
 
-  const allowOrigin = allowedSet.has(origin) || isNetlifyPreview ? origin : DEFAULT_ALLOWED_ORIGINS[0];
+  const allowOrigin =
+    allowedSet.has(origin) || isNetlifyPreview || isLocalDev ? origin : DEFAULT_ALLOWED_ORIGINS[0];
 
   return {
     "Access-Control-Allow-Origin": allowOrigin,
@@ -162,6 +164,103 @@ function detectMimeAndExtension(file) {
     return { mime: "image/gif", ext: "gif", kind: "image" };
   }
   return null;
+}
+
+function buildStorageKeyAndMetadata({
+  user,
+  category,
+  termKey,
+  academicYear,
+  expiresAt,
+  originalName,
+  ext,
+  extraMetadata = {}
+}) {
+  const uuid = crypto.randomUUID();
+  const safeOriginalName = sanitizeFilename(originalName || `upload.${ext}`);
+  const safeYear = sanitizeSegment(academicYear || "SY2026-2027");
+
+  let objectKey = "";
+  if (category === "avatar") {
+    objectKey = `avatars/${sanitizeSegment(user.uid)}/${uuid}.${ext}`;
+  } else if (category === "task-media") {
+    objectKey = `task-media/${sanitizeSegment(user.uid)}/${uuid}.${ext}`;
+  } else {
+    const safeTerm = sanitizeSegment(termKey || "TERM-CURRENT");
+    objectKey = `submissions/${safeYear}/${safeTerm}/${sanitizeSegment(user.uid)}/${uuid}.${ext}`;
+  }
+
+  const customMetadata = {
+    category,
+    uploadedBy: user.uid,
+    originalName: safeOriginalName,
+    uploadedAt: new Date().toISOString(),
+    ...extraMetadata
+  };
+  if (termKey) customMetadata.termKey = termKey;
+  if (category === "submission" && /^\d{4}-\d{2}-\d{2}$/.test(expiresAt)) {
+    customMetadata.expiresAt = expiresAt;
+  }
+
+  return { objectKey, safeOriginalName, customMetadata };
+}
+
+/**
+ * Validate external HTTPS image URLs and block SSRF targets (localhost, private IPs, credentials, non-443 ports).
+ */
+export function validateExternalImageUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl || "").trim());
+  } catch {
+    return { valid: false, error: "Please enter a valid HTTPS image URL." };
+  }
+
+  if (parsed.protocol !== "https:") {
+    return { valid: false, error: "Only HTTPS image links are allowed for security." };
+  }
+
+  if (parsed.username || parsed.password) {
+    return { valid: false, error: "Image links cannot contain embedded credentials." };
+  }
+
+  if (parsed.port && parsed.port !== "443") {
+    return { valid: false, error: "Custom ports are not allowed in image links." };
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  if (
+    !host ||
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host.startsWith("[") ||
+    host.includes(":")
+  ) {
+    return { valid: false, error: "Private or local network links cannot be imported." };
+  }
+
+  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4Match) {
+    const octets = ipv4Match.slice(1).map(Number);
+    if (octets.some((n) => n < 0 || n > 255)) {
+      return { valid: false, error: "Invalid IP host in image link." };
+    }
+    const [a, b] = octets;
+    const isPrivateIpv4 =
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168);
+    if (isPrivateIpv4) {
+      return { valid: false, error: "Private or loopback IP addresses are not allowed." };
+    }
+  }
+
+  return { valid: true, url: parsed.toString() };
 }
 
 // ----------------------------------------------------------------------------
@@ -581,32 +680,19 @@ export default {
           );
         }
 
-        const uuid = crypto.randomUUID();
-        const safeOriginalName = sanitizeFilename(file.name || `upload.${detected.ext}`);
         const termKey = String(formData.get("termKey") || "").trim();
-        const academicYear = sanitizeSegment(formData.get("academicYear") || "SY2026-2027");
+        const academicYear = String(formData.get("academicYear") || "SY2026-2027").trim();
         const expiresAt = String(formData.get("expiresAt") || "").trim();
 
-        let objectKey = "";
-        if (category === "avatar") {
-          objectKey = `avatars/${sanitizeSegment(user.uid)}/${uuid}.${detected.ext}`;
-        } else if (category === "task-media") {
-          objectKey = `task-media/${sanitizeSegment(user.uid)}/${uuid}.${detected.ext}`;
-        } else {
-          const safeTerm = sanitizeSegment(termKey || "TERM-CURRENT");
-          objectKey = `submissions/${academicYear}/${safeTerm}/${sanitizeSegment(user.uid)}/${uuid}.${detected.ext}`;
-        }
-
-        const customMetadata = {
+        const { objectKey, safeOriginalName, customMetadata } = buildStorageKeyAndMetadata({
+          user,
           category,
-          uploadedBy: user.uid,
-          originalName: safeOriginalName,
-          uploadedAt: new Date().toISOString()
-        };
-        if (termKey) customMetadata.termKey = termKey;
-        if (category === "submission" && /^\d{4}-\d{2}-\d{2}$/.test(expiresAt)) {
-          customMetadata.expiresAt = expiresAt;
-        }
+          termKey,
+          academicYear,
+          expiresAt,
+          originalName: file.name || `upload.${detected.ext}`,
+          ext: detected.ext
+        });
 
         // Stream file directly to R2 without buffering whole file into Worker RAM
         await env.MEDIA_BUCKET.put(objectKey, file.stream(), {
@@ -622,6 +708,117 @@ export default {
             contentType: detected.mime,
             kind: detected.kind,
             size: file.size,
+            category,
+            termKey: termKey || "",
+            expiresAt: customMetadata.expiresAt || ""
+          },
+          200,
+          corsHeaders
+        );
+      }
+
+      // --- ROUTE 3B: Authenticated External Image URL Import (POST /api/import-url) ---
+      if (request.method === "POST" && pathname === "/api/import-url") {
+        const user = await verifyFirebaseToken(
+          request.headers.get("Authorization") || "",
+          env.FIREBASE_PROJECT_ID || "wcs-attendance-tracker"
+        );
+
+        const body = await request.json().catch(() => ({}));
+        const initialCheck = validateExternalImageUrl(body?.imageUrl);
+        if (!initialCheck.valid) {
+          return jsonResponse({ error: initialCheck.error }, 400, corsHeaders);
+        }
+
+        const rawCategory = String(body?.category || "submission").trim().toLowerCase();
+        const category =
+          rawCategory === "avatar" || rawCategory === "task-media" ? rawCategory : "submission";
+
+        const upstream = await fetch(initialCheck.url, {
+          method: "GET",
+          redirect: "follow",
+          headers: {
+            "User-Agent": "WSI-School-Portal/1.0 (+https://wcsattendancetracker.netlify.app)",
+            Accept: "image/jpeg,image/png,image/webp,image/gif,*/*;q=0.8"
+          }
+        });
+
+        const redirectedCheck = validateExternalImageUrl(upstream.url || initialCheck.url);
+        if (!redirectedCheck.valid) {
+          return jsonResponse({ error: redirectedCheck.error }, 400, corsHeaders);
+        }
+
+        if (!upstream.ok) {
+          return jsonResponse(
+            {
+              error: `Could not download that image link (HTTP ${upstream.status}). Try copying and pasting the image instead.`
+            },
+            400,
+            corsHeaders
+          );
+        }
+
+        const contentType = String(upstream.headers.get("Content-Type") || "")
+          .split(";")[0]
+          .trim()
+          .toLowerCase();
+        if (!IMAGE_MIME_TYPES.has(contentType)) {
+          return jsonResponse(
+            {
+              error: "That link does not point to a JPG, PNG, WebP, or GIF image."
+            },
+            400,
+            corsHeaders
+          );
+        }
+
+        const arrayBuffer = await upstream.arrayBuffer();
+        if (!arrayBuffer || arrayBuffer.byteLength === 0) {
+          return jsonResponse({ error: "Downloaded image was empty." }, 400, corsHeaders);
+        }
+        if (arrayBuffer.byteLength > MAX_IMAGE_BYTES) {
+          return jsonResponse(
+            {
+              error: `Remote image is too large (${Math.round((arrayBuffer.byteLength / 1024 / 1024) * 10) / 10} MB). Max is 5 MB.`
+            },
+            413,
+            corsHeaders
+          );
+        }
+
+        const ext = EXT_FROM_MIME[contentType] || "jpg";
+        const urlPathName = decodeURIComponent(new URL(redirectedCheck.url).pathname.split("/").pop() || "");
+        const fallbackName = body?.suggestedName || urlPathName || `imported-image.${ext}`;
+        const termKey = String(body?.termKey || "").trim();
+        const academicYear = String(body?.academicYear || "SY2026-2027").trim();
+        const expiresAt = String(body?.expiresAt || "").trim();
+
+        const { objectKey, safeOriginalName, customMetadata } = buildStorageKeyAndMetadata({
+          user,
+          category,
+          termKey,
+          academicYear,
+          expiresAt,
+          originalName: fallbackName.includes(".") ? fallbackName : `${fallbackName}.${ext}`,
+          ext,
+          extraMetadata: {
+            sourceUrl: redirectedCheck.url.slice(0, 300)
+          }
+        });
+
+        await env.MEDIA_BUCKET.put(objectKey, arrayBuffer, {
+          httpMetadata: { contentType },
+          customMetadata
+        });
+
+        return jsonResponse(
+          {
+            key: objectKey,
+            url: `${url.origin}/media/${objectKey}`,
+            name: safeOriginalName,
+            contentType,
+            kind: "image",
+            size: arrayBuffer.byteLength,
             category,
             termKey: termKey || "",
             expiresAt: customMetadata.expiresAt || ""

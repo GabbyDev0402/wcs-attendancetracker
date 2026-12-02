@@ -48,12 +48,14 @@ import {
 import {
   isMediaWorkerConfigured,
   uploadMediaToR2,
+  importImageUrlToR2,
   deleteMediaFromR2
 } from "../utils/mediaUploadService";
 import ImageAnnotationCanvas from "./ImageAnnotationCanvas";
 import ReferenceFilesViewer from "./ReferenceFilesViewer";
 import MatchingActivityWidget from "./MatchingActivityWidget";
 import RichTextDisplay from "./RichTextDisplay";
+import SmartMediaPicker from "./SmartMediaPicker";
 
 export default function TaskStudentView({
   task,
@@ -668,7 +670,7 @@ export default function TaskStudentView({
                         return;
                       }
                       if (!isMediaWorkerConfigured()) {
-                        toast.error("Cloudflare Media Worker is not configured yet.");
+                        toast.error("File uploads aren't set up yet.");
                         return;
                       }
 
@@ -708,6 +710,34 @@ export default function TaskStudentView({
                       setUploadingFilesByQ((prev) => ({ ...prev, [q.id]: false }));
                     };
 
+                    const handleImportSearchImage = async (imageUrl, suggestedName = "") => {
+                      if (!isMediaWorkerConfigured()) {
+                        toast.error("File upload service is not configured yet.");
+                        return;
+                      }
+                      const remainingSlots = maxAllowedFiles - uploadVal.files.length;
+                      if (remainingSlots <= 0) {
+                        toast.warning(`Maximum of ${maxAllowedFiles} files allowed for this question.`);
+                        return;
+                      }
+                      setUploadingFilesByQ((prev) => ({ ...prev, [q.id]: true }));
+                      try {
+                        const meta = await importImageUrlToR2(imageUrl, {
+                          category: "submission",
+                          termKey: resolvedTerm,
+                          calendar: academicCalendar,
+                          suggestedName
+                        });
+                        handleValChange(q.id, {
+                          files: [...uploadVal.files, meta],
+                          link: uploadVal.link
+                        });
+                        toast.success("Image added to your submission!");
+                      } finally {
+                        setUploadingFilesByQ((prev) => ({ ...prev, [q.id]: false }));
+                      }
+                    };
+
                     const handleRemoveFile = (idxToRemove) => {
                       const removedFile = uploadVal.files[idxToRemove];
                       const nextFiles = uploadVal.files.filter((_, i) => i !== idxToRemove);
@@ -728,46 +758,24 @@ export default function TaskStudentView({
                         {/* Files Uploader (Shown in 'files' or 'both' mode when editable) */}
                         {uploadMode !== "link" && (!isSubmitted || isPreview) && (
                           <div className="space-y-2">
-                            <label
-                              className={`flex flex-col items-center justify-center p-5 rounded-2xl border-2 border-dashed transition-colors ${
-                                uploadVal.files.length >= maxAllowedFiles || isUploadingHere
-                                  ? "border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-800/20 opacity-60 cursor-not-allowed"
-                                  : "border-emerald-300 dark:border-emerald-800/80 bg-emerald-50/30 dark:bg-emerald-950/20 hover:bg-emerald-50/60 dark:hover:bg-emerald-950/40 cursor-pointer"
-                              }`}
-                            >
-                              {isUploadingHere ? (
-                                <Loader2 className="h-6 w-6 text-emerald-600 animate-spin mb-1.5" />
-                              ) : (
-                                <UploadCloud className="h-6 w-6 text-emerald-600 dark:text-emerald-400 mb-1.5" />
-                              )}
-                              <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
-                                {isUploadingHere
-                                  ? "Uploading files to R2..."
-                                  : `Click to upload Photos, PDF, or DOCX (${uploadVal.files.length}/${maxAllowedFiles})`}
-                              </span>
-                              <span className="text-[10.5px] text-slate-400 dark:text-slate-500 mt-0.5 text-center">
-                                Images ≤ 5 MB (auto-compressed) • PDF &amp; DOCX ≤ 10 MB
-                              </span>
-                              <input
-                                type="file"
-                                multiple
-                                accept={SUBMISSION_ACCEPT_ATTR}
-                                disabled={uploadVal.files.length >= maxAllowedFiles || isUploadingHere}
-                                onChange={(e) => {
-                                  handleSelectFiles(e.target.files);
-                                  e.target.value = "";
-                                }}
-                                className="hidden"
-                              />
-                            </label>
+                            <SmartMediaPicker
+                              variant="dropzone"
+                              multiple
+                              accept={SUBMISSION_ACCEPT_ATTR}
+                              disabled={uploadVal.files.length >= maxAllowedFiles}
+                              isBusy={isUploadingHere}
+                              uploadLabel="Add Files"
+                              countLabel={`${uploadVal.files.length}/${maxAllowedFiles}`}
+                              allowCamera
+                              allowImageSearch
+                              allowPasteUrl={false}
+                              onFilesSelected={handleSelectFiles}
+                              onImageUrlSelected={handleImportSearchImage}
+                            />
 
                             {expDate && (
-                              <p className="text-[10.5px] text-slate-400 dark:text-slate-500 flex items-center space-x-1.5 px-1">
-                                <Archive className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                                <span>
-                                  Uploaded files are stored for teacher grading and automatically cleared on{" "}
-                                  <strong className="text-slate-600 dark:text-slate-300">{formatShortDateUtc(expDate)}</strong> (14 days after {resolvedTerm} ends). Your score &amp; feedback stay permanently.
-                                </span>
+                              <p className="text-[11px] text-slate-400 dark:text-slate-500 px-1">
+                                Files clear after {formatShortDateUtc(expDate)} (scores stay saved).
                               </p>
                             )}
                           </div>

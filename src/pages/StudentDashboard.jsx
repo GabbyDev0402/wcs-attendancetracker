@@ -6,7 +6,8 @@ import { db } from "../firebase/config";
 import { collection, query, where, getDocs, doc, getDoc, setDoc, updateDoc, deleteDoc } from "firebase/firestore";
 import { cachedQuery, invalidateCache } from "../utils/firestoreCache";
 import { formatStudentName, formatTime12Hour, formatDaysShort } from "../utils/helpers";
-import { isMediaWorkerConfigured, uploadMediaToR2, deleteMediaFromR2 } from "../utils/mediaUploadService";
+import { isMediaWorkerConfigured, uploadMediaToR2, importImageUrlToR2, deleteMediaFromR2 } from "../utils/mediaUploadService";
+import { extractFilesFromClipboardData } from "../utils/imageSearchUtils";
 import {
   extractR2KeyFromUrlOrMeta,
   getTermFileExpirationDate,
@@ -24,6 +25,7 @@ import RichTextDisplay from "../components/RichTextDisplay";
 import DiarySketchPad from "../components/DiarySketchPad";
 import DiaryGradingGuide from "../components/DiaryGradingGuide";
 import ImageAnnotationCanvas from "../components/ImageAnnotationCanvas";
+import SmartMediaPicker from "../components/SmartMediaPicker";
 import {
   getDiaryGradeConfig,
   resolveWritingModeForGrade
@@ -48,7 +50,6 @@ import {
   getTodayManilaWeekday,
   buildStudentTimetable
 } from "../utils/studentPortalUtils";
-import ActiveTermBadge from "../components/ActiveTermBadge";
 import { 
   GraduationCap, 
   Hash, 
@@ -482,6 +483,39 @@ export default function StudentDashboard() {
     }
   };
 
+  const handleImportDiaryImageUrl = async (imageUrl, suggestedName = "") => {
+    const remaining = MAX_DIARY_IMAGES - diaryImages.length;
+    if (remaining <= 0) {
+      toast.warning(`You can attach up to ${MAX_DIARY_IMAGES} photos or drawings per diary entry.`);
+      return;
+    }
+    if (!isMediaWorkerConfigured()) {
+      toast.error("File upload service is not configured yet.");
+      return;
+    }
+    setIsUploadingDiaryImg(true);
+    try {
+      const meta = await importImageUrlToR2(imageUrl, {
+        category: "submission",
+        termKey: activeTermLabel,
+        calendar: academicCalendar,
+        suggestedName
+      });
+      setDiaryImages((prev) => [...prev, { ...meta, kind: "photo" }]);
+      toast.success("Picture added to your diary!");
+    } finally {
+      setIsUploadingDiaryImg(false);
+    }
+  };
+
+  const handleDiaryFormPaste = async (e) => {
+    const pastedImages = extractFilesFromClipboardData(e.clipboardData, { imagesOnly: true });
+    if (pastedImages.length > 0) {
+      e.preventDefault();
+      await handleUploadDiaryMedia(pastedImages, "photo");
+    }
+  };
+
   // Handle Submit Daily Diary
   const handleSubmitDiary = async (e) => {
     e.preventDefault();
@@ -666,10 +700,8 @@ export default function StudentDashboard() {
             </div>
           </div>
 
-          {/* Right Strip: Term Badge + Compact Info Pills + Refresh */}
+          {/* Right Strip: Compact Info Pills + Refresh */}
           <div className="flex flex-wrap items-center gap-2.5">
-            <ActiveTermBadge variant="hero" />
-
             {/* Student ID & PIN Pill */}
             <div className="flex items-center space-x-2.5 bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/70 px-3 py-2 rounded-2xl text-xs">
               <div>
@@ -1042,7 +1074,7 @@ export default function StudentDashboard() {
               )
             ) : (
               /* Notebook Daily Diary Write Form */
-              <form onSubmit={handleSubmitDiary} className="space-y-3.5">
+              <form onSubmit={handleSubmitDiary} onPaste={handleDiaryFormPaste} className="space-y-3.5">
                 {diarySuccessMsg && (
                   <div className="flex items-center space-x-2 text-xs font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-900/30 p-2.5 rounded-xl border border-emerald-100 dark:border-emerald-800">
                     <Sparkles className="h-4 w-4" />
@@ -1101,44 +1133,32 @@ export default function StudentDashboard() {
                   />
                 )}
 
-                {/* Action Row: + Photo, + Draw, Submit */}
+                {/* Action Row: + Photo / Search, + Draw, Submit */}
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                  <div className="flex items-center gap-2">
-                    <label
-                      className={`inline-flex items-center space-x-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white/90 dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer ${
-                        diaryImages.length >= MAX_DIARY_IMAGES || isUploadingDiaryImg
-                          ? "opacity-50 pointer-events-none"
-                          : ""
-                      }`}
-                      title="Upload photo of your day or handwritten diary"
-                    >
-                      {isUploadingDiaryImg ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin text-brand-500" />
-                      ) : (
-                        <ImagePlus className="h-3.5 w-3.5 text-brand-500" />
-                      )}
-                      <span>Photo ({diaryImages.length}/{MAX_DIARY_IMAGES})</span>
-                      <input
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp,image/gif"
-                        multiple
-                        disabled={diaryImages.length >= MAX_DIARY_IMAGES || isUploadingDiaryImg}
-                        onChange={(e) => {
-                          handleUploadDiaryMedia(e.target.files, "photo");
-                          e.target.value = "";
-                        }}
-                        className="hidden"
-                      />
-                    </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <SmartMediaPicker
+                      variant="compact"
+                      multiple
+                      accept="image/jpeg,image/png,image/webp,image/gif"
+                      disabled={diaryImages.length >= MAX_DIARY_IMAGES}
+                      isBusy={isUploadingDiaryImg}
+                      uploadLabel="Photo"
+                      countLabel={`${diaryImages.length}/${MAX_DIARY_IMAGES}`}
+                      allowCamera
+                      allowImageSearch
+                      allowPasteUrl={false}
+                      onFilesSelected={(files) => handleUploadDiaryMedia(files, "photo")}
+                      onImageUrlSelected={handleImportDiaryImageUrl}
+                    />
 
                     <button
                       type="button"
                       disabled={diaryImages.length >= MAX_DIARY_IMAGES || isUploadingDiaryImg}
                       onClick={() => setIsSketchPadOpen((prev) => !prev)}
-                      className={`inline-flex items-center space-x-1.5 px-3 py-2 rounded-xl border text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 ${
+                      className={`inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 ${
                         isSketchPadOpen
                           ? "bg-brand-600 text-white border-brand-600"
-                          : "border-slate-200 dark:border-slate-700 bg-white/90 dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200"
+                          : "border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200"
                       }`}
                     >
                       <Palette className="h-3.5 w-3.5" />

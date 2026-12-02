@@ -87,6 +87,7 @@ import ImageAnnotationCanvas from "../components/ImageAnnotationCanvas";
 import RichTextInput from "../components/RichTextInput";
 import RichTextDisplay from "../components/RichTextDisplay";
 import VocabGradingGuide from "../components/VocabGradingGuide";
+import SmartMediaPicker from "../components/SmartMediaPicker";
 import {
   isRichTextEmpty,
   richTextToPlainPreview,
@@ -124,6 +125,7 @@ import {
 import {
   isMediaWorkerConfigured,
   uploadMediaToR2,
+  importImageUrlToR2,
   deleteMediaFromR2
 } from "../utils/mediaUploadService";
 import {
@@ -3604,7 +3606,7 @@ export default function ClassDashboard() {
   const handleUploadMatchingItemImage = async (qId, itemId, targetType, field, file) => {
     if (!file) return;
     if (!isMediaWorkerConfigured()) {
-      toast.error("Cloudflare Media Worker is not configured (VITE_MEDIA_WORKER_URL).");
+      toast.error("File uploads aren't set up yet.");
       return;
     }
     const uploadKey = `${qId}_${itemId}_${field}`;
@@ -3641,7 +3643,7 @@ export default function ClassDashboard() {
     const picked = Array.from(fileList || []);
     if (picked.length === 0) return;
     if (!isMediaWorkerConfigured()) {
-      toast.error("Cloudflare Media Worker is not configured (VITE_MEDIA_WORKER_URL).");
+      toast.error("File uploads aren't set up yet.");
       return;
     }
     const remaining = MAX_TASK_REFERENCE_FILES - taskReferenceFiles.length;
@@ -3678,7 +3680,7 @@ export default function ClassDashboard() {
     const picked = Array.from(fileList || []);
     if (picked.length === 0) return;
     if (!isMediaWorkerConfigured()) {
-      toast.error("Cloudflare Media Worker is not configured (VITE_MEDIA_WORKER_URL).");
+      toast.error("File uploads aren't set up yet.");
       return;
     }
     const targetQ = (taskQuestions || []).find((q) => q.id === qId);
@@ -3708,6 +3710,144 @@ export default function ClassDashboard() {
       toast.success(`Attached ${added.length} question file${added.length > 1 ? "s" : ""}!`);
     }
     setUploadingQuestionRefId(null);
+  };
+
+  const handleUploadQuestionImageFile = async (qId, file) => {
+    if (!file) return;
+    if (!isMediaWorkerConfigured()) {
+      toast.error("File uploads aren't set up yet.");
+      return;
+    }
+    const targetQ = (taskQuestions || []).find((q) => q.id === qId);
+    const prevDiagramUrl = targetQ?.imageUrl;
+    setUploadingQuestionImageId(qId);
+    try {
+      const uploaded = await uploadMediaToR2(file, {
+        category: "task-media",
+        calendar: academicCalendar
+      });
+      trackUploadedBuilderMedia(uploaded);
+      updateTaskQuestion(qId, "imageUrl", uploaded.url);
+      updateTaskQuestion(qId, "imageName", uploaded.name);
+      if (prevDiagramUrl && prevDiagramUrl !== uploaded.url) {
+        cleanupRemovedBuilderMedia([prevDiagramUrl]);
+      }
+      toast.success("Question image attached!");
+    } catch (err) {
+      toast.error(err.message || "Failed to attach image.");
+    } finally {
+      setUploadingQuestionImageId(null);
+    }
+  };
+
+  const handleImportQuestionImageUrl = async (qId, imageUrl, suggestedName = "") => {
+    if (!isMediaWorkerConfigured()) {
+      toast.error("File uploads aren't set up yet.");
+      return;
+    }
+    const targetQ = (taskQuestions || []).find((q) => q.id === qId);
+    const prevDiagramUrl = targetQ?.imageUrl;
+    setUploadingQuestionImageId(qId);
+    try {
+      const uploaded = await importImageUrlToR2(imageUrl, {
+        category: "task-media",
+        calendar: academicCalendar,
+        suggestedName
+      });
+      trackUploadedBuilderMedia(uploaded);
+      updateTaskQuestion(qId, "imageUrl", uploaded.url);
+      updateTaskQuestion(qId, "imageName", uploaded.name);
+      if (prevDiagramUrl && prevDiagramUrl !== uploaded.url) {
+        cleanupRemovedBuilderMedia([prevDiagramUrl]);
+      }
+      toast.success("Question image attached!");
+    } finally {
+      setUploadingQuestionImageId(null);
+    }
+  };
+
+  const handleImportMatchingItemImageUrl = async (qId, itemId, targetType, field, imageUrl, suggestedName = "") => {
+    if (!isMediaWorkerConfigured()) {
+      toast.error("File uploads aren't set up yet.");
+      return;
+    }
+    const uploadKey = `${qId}_${itemId}_${field}`;
+    setUploadingMatchingImgKey(uploadKey);
+    try {
+      const currentQ = (taskQuestions || []).find((q) => q.id === qId);
+      const currentItem = targetType === "distractor"
+        ? (currentQ?.matchingDistractors || []).find((d) => d.id === itemId)
+        : (currentQ?.matchingPairs || []).find((p) => p.id === itemId);
+      const prevImageUrl = currentItem?.[field] || "";
+
+      const uploaded = await importImageUrlToR2(imageUrl, {
+        category: "task-media",
+        calendar: academicCalendar,
+        suggestedName
+      });
+      trackUploadedBuilderMedia(uploaded);
+      if (targetType === "distractor") {
+        updateMatchingDistractor(qId, itemId, field, uploaded.url);
+      } else {
+        updateMatchingPair(qId, itemId, field, uploaded.url);
+      }
+      if (prevImageUrl && prevImageUrl !== uploaded.url) {
+        cleanupRemovedBuilderMedia([prevImageUrl]);
+      }
+      toast.success("Image attached!");
+    } finally {
+      setUploadingMatchingImgKey(null);
+    }
+  };
+
+  const handleImportTaskReferenceImageUrl = async (imageUrl, suggestedName = "") => {
+    if (!isMediaWorkerConfigured()) {
+      toast.error("File uploads aren't set up yet.");
+      return;
+    }
+    if (taskReferenceFiles.length >= MAX_TASK_REFERENCE_FILES) {
+      toast.warning(`Maximum of ${MAX_TASK_REFERENCE_FILES} reference files allowed.`);
+      return;
+    }
+    setUploadingTaskRefFiles(true);
+    try {
+      const meta = await importImageUrlToR2(imageUrl, {
+        category: "task-media",
+        calendar: academicCalendar,
+        suggestedName
+      });
+      trackUploadedBuilderMedia(meta);
+      setTaskReferenceFiles((prev) => [...prev, meta]);
+      toast.success("Reference image attached!");
+    } finally {
+      setUploadingTaskRefFiles(false);
+    }
+  };
+
+  const handleImportQuestionReferenceImageUrl = async (qId, imageUrl, suggestedName = "") => {
+    if (!isMediaWorkerConfigured()) {
+      toast.error("File uploads aren't set up yet.");
+      return;
+    }
+    const targetQ = (taskQuestions || []).find((q) => q.id === qId);
+    const existing = Array.isArray(targetQ?.referenceFiles) ? targetQ.referenceFiles : [];
+    if (existing.length >= MAX_QUESTION_REFERENCE_FILES) {
+      toast.warning(`Maximum of ${MAX_QUESTION_REFERENCE_FILES} files allowed for this question.`);
+      return;
+    }
+    setUploadingQuestionRefId(qId);
+    try {
+      const meta = await importImageUrlToR2(imageUrl, {
+        category: "task-media",
+        calendar: academicCalendar,
+        suggestedName
+      });
+      trackUploadedBuilderMedia(meta);
+      updateTaskQuestion(qId, "referenceFiles", [...existing, meta]);
+      toast.success("Question reference image attached!");
+    } finally {
+      setUploadingQuestionRefId(null);
+    }
   };
 
   const handleOpenEditTask = (task) => {
@@ -4648,7 +4788,7 @@ export default function ClassDashboard() {
               <div className="py-8 text-center text-xs text-slate-400">Loading graded submissions archive...</div>
             ) : !hasLoadedGradedVocab ? (
               <div className="py-6 text-center text-xs text-slate-400 dark:text-slate-500">
-                Archive loads on demand to save daily Firestore reads. Click <span className="font-bold text-brand-600 dark:text-brand-400">Load Graded Archive</span> above to view or edit past feedback.
+                Click <span className="font-bold text-brand-600 dark:text-brand-400">Load Graded Archive</span> above to view or edit past feedback.
               </div>
             ) : (gradedVocabSubmissions?.length || 0) > 0 ? (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -6208,44 +6348,24 @@ export default function ClassDashboard() {
 
                   {taskMode !== "manual" && (
                     <div className="pt-2 space-y-2.5 border-t border-slate-100 dark:border-slate-800">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-                            Reference Materials / Worksheets (Optional — PDF, DOCX, Images)
-                          </label>
-                          <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-0.5">
-                            Up to {MAX_TASK_REFERENCE_FILES} files. Stored permanently in R2 so you can reuse worksheets across terms.
-                          </p>
-                        </div>
-                        <label
-                          className={`inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-xs font-bold hover:bg-indigo-100 transition-colors cursor-pointer ${
-                            uploadingTaskRefFiles || taskReferenceFiles.length >= MAX_TASK_REFERENCE_FILES
-                              ? "opacity-50 pointer-events-none"
-                              : ""
-                          }`}
-                        >
-                          {uploadingTaskRefFiles ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <Paperclip className="h-3.5 w-3.5" />
-                          )}
-                          <span>
-                            {uploadingTaskRefFiles
-                              ? "Uploading..."
-                              : `Attach Reference (${taskReferenceFiles.length}/${MAX_TASK_REFERENCE_FILES})`}
-                          </span>
-                          <input
-                            type="file"
-                            multiple
-                            accept={TEACHER_REFERENCE_ACCEPT_ATTR}
-                            disabled={uploadingTaskRefFiles || taskReferenceFiles.length >= MAX_TASK_REFERENCE_FILES}
-                            onChange={(e) => {
-                              handleUploadTaskReferenceFiles(e.target.files);
-                              e.target.value = "";
-                            }}
-                            className="hidden"
-                          />
+                      <div className="space-y-2">
+                        <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                          Reference Files (Optional)
                         </label>
+                        <SmartMediaPicker
+                          variant="dropzone"
+                          multiple
+                          accept={TEACHER_REFERENCE_ACCEPT_ATTR}
+                          disabled={taskReferenceFiles.length >= MAX_TASK_REFERENCE_FILES}
+                          isBusy={uploadingTaskRefFiles}
+                          uploadLabel="Attach Reference"
+                          countLabel={`${taskReferenceFiles.length}/${MAX_TASK_REFERENCE_FILES}`}
+                          allowCamera
+                          allowImageSearch
+                          allowPasteUrl
+                          onFilesSelected={handleUploadTaskReferenceFiles}
+                          onImageUrlSelected={handleImportTaskReferenceImageUrl}
+                        />
                       </div>
 
                       {taskReferenceFiles.length > 0 && (
@@ -6278,7 +6398,7 @@ export default function ClassDashboard() {
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    cleanupRemovedBuilderMedia([rf]);
+                                    cleanupRemovedBuilderMedia([f]);
                                     setTaskReferenceFiles((prev) => prev.filter((_, idx) => idx !== fIdx));
                                   }}
                                   className="p-1 text-slate-400 hover:text-red-500 cursor-pointer"
@@ -6590,65 +6710,31 @@ export default function ClassDashboard() {
                               }`}
                             >
                               {/* Question Header */}
-                              <div className="flex items-center justify-between">
-                                <div className="flex items-center space-x-3">
-                                  <span className="flex items-center justify-center h-7 w-7 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-black text-slate-600 dark:text-slate-300">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center space-x-2.5 min-w-0">
+                                  <span className="flex items-center justify-center h-7 w-7 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-black text-slate-600 dark:text-slate-300 shrink-0">
                                     {currentNumber}
                                   </span>
-                                  <span className="inline-flex px-2.5 py-0.5 rounded-lg text-[10px] font-bold uppercase tracking-wider bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                                  <span className="inline-flex px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase tracking-wider bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 whitespace-nowrap">
                                     {typeInfo.label}
                                   </span>
                                 </div>
-                                <div className="flex items-center space-x-2">
+                                <div className="flex items-center gap-2 shrink-0">
                                   {!['section', 'info'].includes(q.type) && (
-                                    <label
-                                      onClick={(e) => e.stopPropagation()}
-                                      title="Attach diagram or photo to this question"
-                                      className={`inline-flex items-center space-x-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-600 dark:text-slate-300 hover:text-brand-600 hover:border-brand-300 transition-colors cursor-pointer ${
-                                        uploadingQuestionImageId === q.id ? "opacity-50 pointer-events-none" : ""
-                                      }`}
-                                    >
-                                      {uploadingQuestionImageId === q.id ? (
-                                        <Loader2 className="h-3.5 w-3.5 animate-spin text-brand-500" />
-                                      ) : (
-                                        <ImagePlus className="h-3.5 w-3.5 text-brand-500" />
-                                      )}
-                                      <span className="hidden sm:inline">{q.imageUrl ? "Change Image" : "Add Image"}</span>
-                                      <input
-                                        type="file"
+                                    <div onClick={(e) => e.stopPropagation()}>
+                                      <SmartMediaPicker
+                                        variant="compact"
                                         accept="image/*"
-                                        disabled={uploadingQuestionImageId === q.id}
-                                        onChange={async (e) => {
-                                          const file = e.target.files?.[0];
-                                          e.target.value = "";
-                                          if (!file) return;
-                                          if (!isMediaWorkerConfigured()) {
-                                            toast.error("Cloudflare Media Worker is not configured (VITE_MEDIA_WORKER_URL).");
-                                            return;
-                                          }
-                                          setUploadingQuestionImageId(q.id);
-                                          try {
-                                            const prevDiagramUrl = q.imageUrl;
-                                            const uploaded = await uploadMediaToR2(file, {
-                                              category: "task-media",
-                                              calendar: academicCalendar
-                                            });
-                                            trackUploadedBuilderMedia(uploaded);
-                                            updateTaskQuestion(q.id, "imageUrl", uploaded.url);
-                                            updateTaskQuestion(q.id, "imageName", uploaded.name);
-                                            if (prevDiagramUrl && prevDiagramUrl !== uploaded.url) {
-                                              cleanupRemovedBuilderMedia([prevDiagramUrl]);
-                                            }
-                                            toast.success("Question image attached!");
-                                          } catch (err) {
-                                            toast.error(err.message || "Failed to attach image.");
-                                          } finally {
-                                            setUploadingQuestionImageId(null);
-                                          }
-                                        }}
-                                        className="hidden"
+                                        disabled={false}
+                                        isBusy={uploadingQuestionImageId === q.id}
+                                        uploadLabel={q.imageUrl ? "Change Image" : "Add Image"}
+                                        allowCamera
+                                        allowImageSearch
+                                        allowPasteUrl
+                                        onFilesSelected={(files) => handleUploadQuestionImageFile(q.id, files[0])}
+                                        onImageUrlSelected={(url, name) => handleImportQuestionImageUrl(q.id, url, name)}
                                       />
-                                    </label>
+                                    </div>
                                   )}
                                   {!['section', 'info'].includes(q.type) && (
                                     <div className="flex items-center space-x-1.5">
@@ -6911,31 +6997,23 @@ export default function ClassDashboard() {
                                           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                                             {/* Left Side */}
                                             <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-2">
-                                              <div className="flex items-center justify-between">
+                                              <div className="flex flex-wrap items-center justify-between gap-1.5">
                                                 <span className="text-[10px] font-bold text-slate-400 uppercase">Column A (Prompt)</span>
-                                                <label
-                                                  className={`inline-flex items-center space-x-1 text-[10px] font-bold text-brand-600 dark:text-brand-400 hover:underline cursor-pointer ${
-                                                    uploadingMatchingImgKey === leftUploadKey ? "opacity-50 pointer-events-none" : ""
-                                                  }`}
-                                                >
-                                                  {uploadingMatchingImgKey === leftUploadKey ? (
-                                                    <Loader2 className="h-3 w-3 animate-spin" />
-                                                  ) : (
-                                                    <ImagePlus className="h-3 w-3" />
-                                                  )}
-                                                  <span>{pair.leftImageUrl ? "Change Image" : "Add Image"}</span>
-                                                  <input
-                                                    type="file"
-                                                    accept="image/*"
-                                                    disabled={uploadingMatchingImgKey === leftUploadKey}
-                                                    onChange={(e) => {
-                                                      const f = e.target.files?.[0];
-                                                      e.target.value = "";
-                                                      handleUploadMatchingItemImage(q.id, pair.id, "pair", "leftImageUrl", f);
-                                                    }}
-                                                    className="hidden"
-                                                  />
-                                                </label>
+                                                <SmartMediaPicker
+                                                  variant="mini"
+                                                  accept="image/*"
+                                                  isBusy={uploadingMatchingImgKey === leftUploadKey}
+                                                  uploadLabel={pair.leftImageUrl ? "Change" : "Add Image"}
+                                                  allowCamera={false}
+                                                  allowImageSearch
+                                                  allowPasteUrl
+                                                  onFilesSelected={(files) =>
+                                                    handleUploadMatchingItemImage(q.id, pair.id, "pair", "leftImageUrl", files[0])
+                                                  }
+                                                  onImageUrlSelected={(url, name) =>
+                                                    handleImportMatchingItemImageUrl(q.id, pair.id, "pair", "leftImageUrl", url, name)
+                                                  }
+                                                />
                                               </div>
                                               <input
                                                 type="text"
@@ -6968,31 +7046,23 @@ export default function ClassDashboard() {
 
                                             {/* Right Side */}
                                             <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-2">
-                                              <div className="flex items-center justify-between">
+                                              <div className="flex flex-wrap items-center justify-between gap-1.5">
                                                 <span className="text-[10px] font-bold text-slate-400 uppercase">Column B (Correct Match)</span>
-                                                <label
-                                                  className={`inline-flex items-center space-x-1 text-[10px] font-bold text-brand-600 dark:text-brand-400 hover:underline cursor-pointer ${
-                                                    uploadingMatchingImgKey === rightUploadKey ? "opacity-50 pointer-events-none" : ""
-                                                  }`}
-                                                >
-                                                  {uploadingMatchingImgKey === rightUploadKey ? (
-                                                    <Loader2 className="h-3 w-3 animate-spin" />
-                                                  ) : (
-                                                    <ImagePlus className="h-3 w-3" />
-                                                  )}
-                                                  <span>{pair.rightImageUrl ? "Change Image" : "Add Image"}</span>
-                                                  <input
-                                                    type="file"
-                                                    accept="image/*"
-                                                    disabled={uploadingMatchingImgKey === rightUploadKey}
-                                                    onChange={(e) => {
-                                                      const f = e.target.files?.[0];
-                                                      e.target.value = "";
-                                                      handleUploadMatchingItemImage(q.id, pair.id, "pair", "rightImageUrl", f);
-                                                    }}
-                                                    className="hidden"
-                                                  />
-                                                </label>
+                                                <SmartMediaPicker
+                                                  variant="mini"
+                                                  accept="image/*"
+                                                  isBusy={uploadingMatchingImgKey === rightUploadKey}
+                                                  uploadLabel={pair.rightImageUrl ? "Change" : "Add Image"}
+                                                  allowCamera={false}
+                                                  allowImageSearch
+                                                  allowPasteUrl
+                                                  onFilesSelected={(files) =>
+                                                    handleUploadMatchingItemImage(q.id, pair.id, "pair", "rightImageUrl", files[0])
+                                                  }
+                                                  onImageUrlSelected={(url, name) =>
+                                                    handleImportMatchingItemImageUrl(q.id, pair.id, "pair", "rightImageUrl", url, name)
+                                                  }
+                                                />
                                               </div>
                                               <input
                                                 type="text"
@@ -7068,34 +7138,26 @@ export default function ClassDashboard() {
                                             key={dist.id}
                                             className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-2"
                                           >
-                                            <div className="flex items-center justify-between gap-2">
+                                            <div className="flex flex-wrap items-center justify-between gap-2">
                                               <span className="text-[10px] font-bold text-slate-400">
                                                 Distractor #{dIdx + 1}
                                               </span>
                                               <div className="flex items-center space-x-2">
-                                                <label
-                                                  className={`inline-flex items-center space-x-1 text-[10px] font-bold text-brand-600 dark:text-brand-400 hover:underline cursor-pointer ${
-                                                    uploadingMatchingImgKey === distUploadKey ? "opacity-50 pointer-events-none" : ""
-                                                  }`}
-                                                >
-                                                  {uploadingMatchingImgKey === distUploadKey ? (
-                                                    <Loader2 className="h-3 w-3 animate-spin" />
-                                                  ) : (
-                                                    <ImagePlus className="h-3 w-3" />
-                                                  )}
-                                                  <span>{dist.imageUrl ? "Change Image" : "Add Image"}</span>
-                                                  <input
-                                                    type="file"
-                                                    accept="image/*"
-                                                    disabled={uploadingMatchingImgKey === distUploadKey}
-                                                    onChange={(e) => {
-                                                      const f = e.target.files?.[0];
-                                                      e.target.value = "";
-                                                      handleUploadMatchingItemImage(q.id, dist.id, "distractor", "imageUrl", f);
-                                                    }}
-                                                    className="hidden"
-                                                  />
-                                                </label>
+                                                <SmartMediaPicker
+                                                  variant="mini"
+                                                  accept="image/*"
+                                                  isBusy={uploadingMatchingImgKey === distUploadKey}
+                                                  uploadLabel={dist.imageUrl ? "Change" : "Add Image"}
+                                                  allowCamera={false}
+                                                  allowImageSearch
+                                                  allowPasteUrl
+                                                  onFilesSelected={(files) =>
+                                                    handleUploadMatchingItemImage(q.id, dist.id, "distractor", "imageUrl", files[0])
+                                                  }
+                                                  onImageUrlSelected={(url, name) =>
+                                                    handleImportMatchingItemImageUrl(q.id, dist.id, "distractor", "imageUrl", url, name)
+                                                  }
+                                                />
                                                 <button
                                                   type="button"
                                                   onClick={() => removeMatchingDistractor(q.id, dist.id)}
@@ -7223,59 +7285,28 @@ export default function ClassDashboard() {
                                       )}
                                     </div>
 
-                                      {(q.uploadMode || "both") !== "link" && (
-                                        <div className="flex items-start space-x-2 text-[11px] text-amber-800 dark:text-amber-300 bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/50 rounded-xl p-2.5">
-                                          <Archive className="h-4 w-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
-                                          <span>
-                                            <strong>Free-Tier Storage Notice:</strong> Student uploads for <strong>{taskQuarter}</strong> auto-delete on{" "}
-                                            <strong>{formatShortDateUtc(expDate)}</strong> ({DEFAULT_MEDIA_GRACE_DAYS} days after term end). Input/save scores before then — grades &amp; E-Class Records stay permanently.
-                                          </span>
-                                        </div>
-                                      )}
-
                                       {/* Teacher Worksheet / Reference Files inside File Upload Question */}
                                       <div className="pt-2 border-t border-slate-200/80 dark:border-slate-700 space-y-2">
-                                        <div className="flex flex-wrap items-center justify-between gap-2">
-                                          <div>
-                                            <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-                                              Teacher Worksheet / Reference Files (Optional — PDF, DOCX, Images)
-                                            </label>
-                                            <p className="text-[10.5px] text-slate-400 dark:text-slate-500">
-                                              Stored permanently in R2 so students can view/download worksheets anytime.
-                                            </p>
-                                          </div>
-                                          <label
-                                            className={`inline-flex items-center space-x-1.5 px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:border-indigo-300 transition-colors cursor-pointer ${
-                                              uploadingQuestionRefId === q.id || (q.referenceFiles || []).length >= MAX_QUESTION_REFERENCE_FILES
-                                                ? "opacity-50 pointer-events-none"
-                                                : ""
-                                            }`}
-                                          >
-                                            {uploadingQuestionRefId === q.id ? (
-                                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                            ) : (
-                                              <Paperclip className="h-3.5 w-3.5" />
-                                            )}
-                                            <span>
-                                              {uploadingQuestionRefId === q.id
-                                                ? "Uploading..."
-                                                : `Attach Worksheet (${(q.referenceFiles || []).length}/${MAX_QUESTION_REFERENCE_FILES})`}
-                                            </span>
-                                            <input
-                                              type="file"
-                                              multiple
-                                              accept={TEACHER_REFERENCE_ACCEPT_ATTR}
-                                              disabled={
-                                                uploadingQuestionRefId === q.id ||
-                                                (q.referenceFiles || []).length >= MAX_QUESTION_REFERENCE_FILES
-                                              }
-                                              onChange={(e) => {
-                                                handleUploadQuestionReferenceFiles(q.id, e.target.files);
-                                                e.target.value = "";
-                                              }}
-                                              className="hidden"
-                                            />
+                                        <div className="space-y-2">
+                                          <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                                            Worksheet / Reference Files (Optional)
                                           </label>
+                                          <SmartMediaPicker
+                                            variant="dropzone"
+                                            multiple
+                                            accept={TEACHER_REFERENCE_ACCEPT_ATTR}
+                                            disabled={(q.referenceFiles || []).length >= MAX_QUESTION_REFERENCE_FILES}
+                                            isBusy={uploadingQuestionRefId === q.id}
+                                            uploadLabel="Attach Worksheet"
+                                            countLabel={`${(q.referenceFiles || []).length}/${MAX_QUESTION_REFERENCE_FILES}`}
+                                            allowCamera
+                                            allowImageSearch
+                                            allowPasteUrl
+                                            onFilesSelected={(files) => handleUploadQuestionReferenceFiles(q.id, files)}
+                                            onImageUrlSelected={(url, name) =>
+                                              handleImportQuestionReferenceImageUrl(q.id, url, name)
+                                            }
+                                          />
                                         </div>
 
                                         {(q.referenceFiles || []).length > 0 && (
@@ -7308,7 +7339,7 @@ export default function ClassDashboard() {
                                                   <button
                                                     type="button"
                                                     onClick={() => {
-                                                      cleanupRemovedBuilderMedia([rf]);
+                                                      cleanupRemovedBuilderMedia([f]);
                                                       updateTaskQuestion(
                                                         q.id,
                                                         "referenceFiles",

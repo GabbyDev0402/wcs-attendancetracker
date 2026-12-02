@@ -158,6 +158,56 @@ export async function uploadMediaToR2(
 }
 
 /**
+ * Import an external HTTPS image (from Wikimedia Commons search or teacher URL paste)
+ * through wsi-media-worker directly into Cloudflare R2.
+ */
+export async function importImageUrlToR2(
+  imageUrl,
+  {
+    category = "submission",
+    termKey = "",
+    calendar = DEFAULT_ACADEMIC_CALENDAR,
+    graceDays = DEFAULT_MEDIA_GRACE_DAYS,
+    suggestedName = ""
+  } = {}
+) {
+  if (!MEDIA_WORKER_URL) {
+    throw new Error("Media Worker URL is not configured (VITE_MEDIA_WORKER_URL).");
+  }
+
+  const cal = normalizeCalendar(calendar);
+  const resolvedTermKey = termKey ? labelToTermKey(termKey) : "";
+  const expiresAt =
+    category === "submission"
+      ? getTermFileExpirationDate(cal, resolvedTermKey || "TERM 2", graceDays)
+      : "";
+
+  const authHeaders = await getAuthHeaders();
+  const resp = await fetch(`${MEDIA_WORKER_URL}/api/import-url`, {
+    method: "POST",
+    headers: {
+      ...authHeaders,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      imageUrl: String(imageUrl || "").trim(),
+      category,
+      academicYear: cal.academicYear || "SY 2026-2027",
+      termKey: resolvedTermKey,
+      expiresAt,
+      suggestedName
+    })
+  });
+
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error(data?.error || `Could not import image link (HTTP ${resp.status}).`);
+  }
+
+  return data;
+}
+
+/**
  * Delete one or more uploaded media files from Cloudflare R2 via wsi-media-worker.
  * Accepts metadata objects (`{ key, url }`) or URL strings (`/media/<key>`).
  */
