@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Calendar, Pencil } from "lucide-react";
+import AdminTooltip from "./AdminTooltip";
 import {
   DEFAULT_ACADEMIC_CALENDAR,
   normalizeCalendar,
@@ -50,22 +51,28 @@ export default function ActiveTermBadge({
   if (variant === "navbar") {
     const clickable = typeof onClick === "function";
     const Tag = clickable ? "button" : "div";
-    const extraProps = clickable ? { type: "button", onClick } : {};
+    const extraProps = clickable
+      ? { type: "button", onClick, "aria-label": `Edit Academic Term Calendar (${fullTooltip})` }
+      : {};
+    const tooltipLabel = clickable
+      ? `Edit Academic Term Calendar • ${fullTooltip}`
+      : fullTooltip;
     return (
-      <Tag
-        {...extraProps}
-        title={clickable ? `${fullTooltip} • Click to edit Term Calendar` : fullTooltip}
-        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-brand-50 dark:bg-brand-950/60 border border-brand-200/80 dark:border-brand-800/80 text-brand-700 dark:text-brand-300 text-[11px] font-bold whitespace-nowrap shrink-0 transition-colors ${
-          clickable ? "hover:border-brand-400 dark:hover:border-brand-500 hover:bg-brand-100/80 dark:hover:bg-brand-900/50 cursor-pointer" : ""
-        } ${className}`}
-      >
-        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
-        <span>{meta.label}</span>
-        <span className="hidden xl:inline text-brand-500/80 dark:text-brand-400/80 font-semibold">
-          • {meta.academicYear}
-        </span>
-        {clickable && <Pencil className="h-3 w-3 opacity-75 shrink-0" />}
-      </Tag>
+      <AdminTooltip label={tooltipLabel} align="right" position="bottom">
+        <Tag
+          {...extraProps}
+          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-brand-50 dark:bg-brand-950/60 border border-brand-200/80 dark:border-brand-800/80 text-brand-700 dark:text-brand-300 text-[11px] font-bold whitespace-nowrap shrink-0 transition-colors ${
+            clickable ? "hover:border-brand-400 dark:hover:border-brand-500 hover:bg-brand-100/80 dark:hover:bg-brand-900/50 cursor-pointer" : ""
+          } ${className}`}
+        >
+          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+          <span>{meta.label}</span>
+          <span className="hidden xl:inline text-brand-500/80 dark:text-brand-400/80 font-semibold">
+            • {meta.academicYear}
+          </span>
+          {clickable && <Pencil className="h-3 w-3 opacity-75 shrink-0" />}
+        </Tag>
+      </AdminTooltip>
     );
   }
 

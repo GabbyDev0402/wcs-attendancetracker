@@ -1,13 +1,31 @@
 import React, { useState, useEffect, useRef } from "react";
 import { useSearchParams } from "react-router-dom";
 import { auth, db, provisionUserSecondary, generateStudentAccount } from "../firebase/config";
-import { collection, query, where, getDocs, getCountFromServer, doc, updateDoc, deleteDoc, onSnapshot, arrayUnion, arrayRemove } from "firebase/firestore";
+import { collection, query, where, getDocs, doc, updateDoc, deleteDoc, arrayUnion, arrayRemove } from "firebase/firestore";
 import { sendPasswordResetEmail } from "firebase/auth";
 import { useAuth } from "../context/AuthContext";
 import { toast, confirmDialog } from "../context/FeedbackContext";
 import AdminLessonPlansTab from "../components/AdminLessonPlansTab";
 import AdminAttendanceReportsTab from "../components/AdminAttendanceReportsTab";
-import { formatStudentName, formatDisplayName, formatScheduleString } from "../utils/helpers";
+import AdminOverviewTab from "../components/AdminOverviewTab";
+import AdminTooltip from "../components/AdminTooltip";
+import { formatStudentName, formatDisplayName, formatScheduleString, getStudentInitials } from "../utils/helpers";
+import { cachedQuery, invalidateCache } from "../utils/firestoreCache";
+import {
+  ADMIN_ACADEMIC_CACHE_KEY,
+  ADMIN_COMPLIANCE_CACHE_KEY,
+  ADMIN_PENDING_COUNTS_CACHE_KEY,
+  ADMIN_CACHE_TTL_MS,
+  computeAdminStatsFromLists,
+  saveAdminStats,
+  loadAdminTeachers,
+  loadAdminStudents,
+  recomputeAndSaveAdminStats,
+  loadAdminOverviewMetrics,
+  invalidateTeachersCache,
+  invalidateStudentsCache,
+  invalidateAdminStatsCache
+} from "../utils/adminStatsService";
 import {
   DEFAULT_ACADEMIC_CALENDAR,
   TRIMESTER_TERM_LABELS,
@@ -65,10 +83,16 @@ import {
   FileWarning,
   Send,
   Eye,
+  EyeOff,
   Layers,
   AlertTriangle,
   FileSpreadsheet,
-  BarChart3
+  BarChart3,
+  ChevronDown,
+  ChevronUp,
+  ChevronLeft,
+  ChevronRight,
+  Check
 } from "lucide-react";
 
 // Categorized options for Grade levels (Standard & ESL)
@@ -401,7 +425,8 @@ const ESL_ADDED_SUBJECTS = [
   }
 ];
 
-const VALID_ADMIN_TABS = ["teachers", "students", "compliance", "academic", "lesson-plans", "attendance"];
+const VALID_ADMIN_TABS = ["overview", "teachers", "students", "compliance", "academic", "lesson-plans", "attendance"];
+const STUDENTS_PER_PAGE = 25;
 
 export default function AdminDashboard() {
   const { user } = useAuth();
@@ -410,19 +435,48 @@ export default function AdminDashboard() {
   const [stats, setStats] = useState({ totalTeachers: 0, totalClasses: 0, totalStudents: 0, unassignedStudents: 0 });
   const [searchParams, setSearchParams] = useSearchParams();
 
-  // Dashboard Tab State synced with ?tab= URL query param (Sidebar-driven)
+  // Dashboard Tab State synced with ?tab= URL query param (Sidebar-driven, Overview default)
   const urlTabParam = searchParams.get("tab");
   const [activeTab, setActiveTab] = useState(() =>
-    VALID_ADMIN_TABS.includes(urlTabParam) ? urlTabParam : "teachers"
+    VALID_ADMIN_TABS.includes(urlTabParam) ? urlTabParam : "overview"
   );
   const [pendingLessonPlansCount, setPendingLessonPlansCount] = useState(0);
+  const [pendingVocabCount, setPendingVocabCount] = useState(0);
+  const [pendingDiaryCount, setPendingDiaryCount] = useState(0);
+  const [isOverviewLoading, setIsOverviewLoading] = useState(true);
+  const [isRecountingStats, setIsRecountingStats] = useState(false);
+
+  // Lazy-loading flags for Teachers & Students directories
+  const [hasLoadedTeachers, setHasLoadedTeachers] = useState(false);
+  const [hasLoadedStudents, setHasLoadedStudents] = useState(false);
+  const [isLoadingTeachers, setIsLoadingTeachers] = useState(false);
+  const [isLoadingStudents, setIsLoadingStudents] = useState(false);
+
+  // Teachers UX state (search & expandable rows)
+  const [teacherSearchQuery, setTeacherSearchQuery] = useState("");
+  const [expandedTeacherIds, setExpandedTeacherIds] = useState(() => new Set());
+
+  // Students UX state (masked PINs, copy tooltip, pagination)
+  const [revealedPinIds, setRevealedPinIds] = useState(() => new Set());
+  const [showAllPins, setShowAllPins] = useState(false);
+  const [copiedFieldKey, setCopiedFieldKey] = useState(null);
+  const [studentsPage, setStudentsPage] = useState(1);
+  const copyTimerRef = useRef(null);
+
+  const navigateToTab = (tabKey) => {
+    const target = VALID_ADMIN_TABS.includes(tabKey) ? tabKey : "overview";
+    setActiveTab(target);
+    const next = new URLSearchParams(searchParams);
+    next.set("tab", target);
+    setSearchParams(next);
+  };
 
   useEffect(() => {
     const nextTab = searchParams.get("tab");
     if (nextTab && VALID_ADMIN_TABS.includes(nextTab)) {
       setActiveTab(nextTab);
     } else if (!nextTab) {
-      setActiveTab("teachers");
+      setActiveTab("overview");
     }
   }, [searchParams]);
 
@@ -462,7 +516,21 @@ export default function AdminDashboard() {
       next.delete("editTerm");
       setSearchParams(next, { replace: true });
     }
+    if (searchParams.get("openStorage") === "1") {
+      handleOpenStorageModal();
+      const next = new URLSearchParams(searchParams);
+      next.delete("openStorage");
+      setSearchParams(next, { replace: true });
+    }
   }, [searchParams, setSearchParams]);
+
+  useEffect(() => {
+    const openStorageFromSidebar = () => {
+      handleOpenStorageModal();
+    };
+    window.addEventListener("wsi:open-storage-modal", openStorageFromSidebar);
+    return () => window.removeEventListener("wsi:open-storage-modal", openStorageFromSidebar);
+  }, []);
 
   const handleOpenStorageModal = async () => {
     setIsStorageModalOpen(true);
@@ -550,18 +618,35 @@ export default function AdminDashboard() {
     }
   };
 
-  useEffect(() => {
-    const fetchPendingLessonPlanBadge = async () => {
-      try {
-        const countSnap = await getCountFromServer(
-          query(collection(db, "lessonPlans"), where("status", "==", "submitted"))
-        );
-        setPendingLessonPlansCount(countSnap.data().count);
-      } catch (err) {
-        console.warn("Could not fetch pending lesson plan count:", err);
+  const loadOverviewMetrics = async (forceRefresh = false) => {
+    setIsOverviewLoading(true);
+    try {
+      const res = await loadAdminOverviewMetrics(
+        forceRefresh,
+        user?.name || user?.email || "Admin"
+      );
+      setStats(res.stats);
+      setPendingLessonPlansCount(res.pendingLessonPlansCount);
+      setPendingVocabCount(res.pendingVocabCount);
+      setPendingDiaryCount(res.pendingDiaryCount);
+
+      if (res.bootstrappedTeachers) {
+        setTeachers(res.bootstrappedTeachers);
+        setHasLoadedTeachers(true);
       }
-    };
-    fetchPendingLessonPlanBadge();
+      if (res.bootstrappedStudents) {
+        setStudents(res.bootstrappedStudents);
+        setHasLoadedStudents(true);
+      }
+    } catch (err) {
+      console.warn("Could not load admin overview metrics:", err);
+    } finally {
+      setIsOverviewLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadOverviewMetrics(false);
   }, []);
 
   // Compliance Real-time Listeners State
@@ -590,27 +675,29 @@ export default function AdminDashboard() {
   const [complianceFilterQuarter, setComplianceFilterQuarter] = useState(defaultActiveTerm);
   const [complianceDrilldownClass, setComplianceDrilldownClass] = useState(null);
 
-  useEffect(() => {
-    if (activeTab === "academic" || activeTab === "compliance") {
-      loadAcademicData();
-    }
-  }, [activeTab]);
-
-  const loadAcademicData = async () => {
+  const loadAcademicData = async (forceRefresh = false) => {
     setIsAcademicLoading(true);
     try {
-      const examsSnap = await getDocs(collection(db, "exams"));
-      const allExams = examsSnap.docs.map(d => ({ firestoreId: d.id, id: d.id, ...d.data() }));
+      const result = await cachedQuery(
+        ADMIN_ACADEMIC_CACHE_KEY,
+        async () => {
+          const examsSnap = await getDocs(collection(db, "exams"));
+          const allExams = examsSnap.docs.map(d => ({ firestoreId: d.id, id: d.id, ...d.data() }));
 
-      const existingExamIds = new Set(allExams.flatMap(e => [e.firestoreId, e.id].filter(Boolean)));
+          const existingExamIds = new Set(allExams.flatMap(e => [e.firestoreId, e.id].filter(Boolean)));
 
-      const subsSnap = await getDocs(collection(db, "exam_submissions"));
-      const gradedSubs = subsSnap.docs
-        .map(d => ({ firestoreId: d.id, id: d.id, ...d.data() }))
-        .filter(s => (s.status === "graded" || s.status === "Graded") && existingExamIds.has(s.examId));
+          const subsSnap = await getDocs(collection(db, "exam_submissions"));
+          const gradedSubs = subsSnap.docs
+            .map(d => ({ firestoreId: d.id, id: d.id, ...d.data() }))
+            .filter(s => (s.status === "graded" || s.status === "Graded") && existingExamIds.has(s.examId));
 
-      setAcademicExams(allExams);
-      setAcademicExamSubs(gradedSubs);
+          return { allExams, gradedSubs };
+        },
+        { ttlMs: ADMIN_CACHE_TTL_MS, forceRefresh }
+      );
+
+      setAcademicExams(result.allExams);
+      setAcademicExamSubs(result.gradedSubs);
     } catch (e) {
       console.error("Error loading academic report data:", e);
     } finally {
@@ -948,22 +1035,28 @@ export default function AdminDashboard() {
 
   const hasLoadedComplianceRef = useRef(false);
 
-  useEffect(() => {
-    if (activeTab === "compliance" && !hasLoadedComplianceRef.current) {
-      loadComplianceData();
-      hasLoadedComplianceRef.current = true;
-    }
-  }, [activeTab]);
-
-  const loadComplianceData = async () => {
+  const loadComplianceData = async (forceRefresh = false) => {
     try {
-      const vocabQ = query(collection(db, "vocab_submissions"), where("status", "==", "pending"));
-      const vocabSnap = await getDocs(vocabQ);
-      setPendingVocabList(vocabSnap.docs.map(d => ({ id: d.id, ...d.data() })));
+      const result = await cachedQuery(
+        ADMIN_COMPLIANCE_CACHE_KEY,
+        async () => {
+          const vocabQ = query(collection(db, "vocab_submissions"), where("status", "==", "pending"));
+          const vocabSnap = await getDocs(vocabQ);
+          const vocabRows = vocabSnap.docs.map(d => ({ id: d.id, ...d.data() }));
 
-      const diaryQ = query(collection(db, "diaries"), where("status", "==", "pending"));
-      const diarySnap = await getDocs(diaryQ);
-      setPendingDiariesList(diarySnap.docs.map(d => ({ id: d.id, ...d.data() })));
+          const diaryQ = query(collection(db, "diaries"), where("status", "==", "pending"));
+          const diarySnap = await getDocs(diaryQ);
+          const diaryRows = diarySnap.docs.map(d => ({ id: d.id, ...d.data() }));
+
+          return { vocabRows, diaryRows };
+        },
+        { ttlMs: ADMIN_CACHE_TTL_MS, forceRefresh }
+      );
+      setPendingVocabList(result.vocabRows);
+      setPendingDiariesList(result.diaryRows);
+      setPendingVocabCount(result.vocabRows.length);
+      setPendingDiaryCount(result.diaryRows.length);
+      hasLoadedComplianceRef.current = true;
     } catch (err) {
       console.warn("Error loading compliance data:", err);
     }
@@ -1007,17 +1100,16 @@ export default function AdminDashboard() {
     };
   };
 
-  const totalPendingCompliance = teachers.reduce(
-    (acc, t) => acc + computeTeacherCompliance(t).totalPending,
-    0
-  );
+  const totalPendingCompliance = hasLoadedComplianceRef.current
+    ? teachers.reduce((acc, t) => acc + computeTeacherCompliance(t).totalPending, 0)
+    : Number(pendingVocabCount || 0) + Number(pendingDiaryCount || 0);
 
   useEffect(() => {
     window.dispatchEvent(
       new CustomEvent("wsi:admin-sidebar-badges", {
         detail: {
-          teachers: teachers.length,
-          students: students.length,
+          teachers: hasLoadedTeachers ? teachers.length : stats.totalTeachers,
+          students: hasLoadedStudents ? students.length : stats.totalStudents,
           compliance: totalPendingCompliance,
           academic: academicExamSubs.length,
           lessonPlans: pendingLessonPlansCount
@@ -1025,8 +1117,12 @@ export default function AdminDashboard() {
       })
     );
   }, [
+    hasLoadedTeachers,
+    hasLoadedStudents,
     teachers.length,
     students.length,
+    stats.totalTeachers,
+    stats.totalStudents,
     totalPendingCompliance,
     academicExamSubs.length,
     pendingLessonPlansCount
@@ -1095,14 +1191,218 @@ export default function AdminDashboard() {
   // Password reset toast alert state
   const [resetToastEmail, setResetToastEmail] = useState("");
 
+  const syncStatsIfChanged = (nextTeachers, nextStudents) => {
+    const computed = computeAdminStatsFromLists(nextTeachers, nextStudents);
+    setStats((prev) => {
+      if (
+        prev.totalTeachers !== computed.totalTeachers ||
+        prev.totalClasses !== computed.totalClasses ||
+        prev.totalStudents !== computed.totalStudents ||
+        prev.unassignedStudents !== computed.unassignedStudents
+      ) {
+        saveAdminStats(computed, user?.name || user?.email || "Admin");
+        return computed;
+      }
+      return prev;
+    });
+  };
+
+  const ensureTeachersLoaded = async (forceRefresh = false) => {
+    if (!forceRefresh && hasLoadedTeachers) return teachers;
+    setIsLoadingTeachers(true);
+    try {
+      const list = await loadAdminTeachers(forceRefresh);
+      setTeachers(list);
+      setHasLoadedTeachers(true);
+      if (hasLoadedStudents) {
+        syncStatsIfChanged(list, students);
+      }
+      return list;
+    } catch (err) {
+      console.error("Error loading teachers directory:", err);
+      toast.error("Failed to load teachers list.");
+      return teachers;
+    } finally {
+      setIsLoadingTeachers(false);
+    }
+  };
+
+  const ensureStudentsLoaded = async (forceRefresh = false) => {
+    if (!forceRefresh && hasLoadedStudents) return students;
+    setIsLoadingStudents(true);
+    try {
+      const list = await loadAdminStudents(forceRefresh);
+      setStudents(list);
+      setHasLoadedStudents(true);
+      if (hasLoadedTeachers) {
+        syncStatsIfChanged(teachers, list);
+      }
+      return list;
+    } catch (err) {
+      console.error("Error loading students directory:", err);
+      toast.error("Failed to load students list.");
+      return students;
+    } finally {
+      setIsLoadingStudents(false);
+    }
+  };
+
   useEffect(() => {
-    loadData();
+    let cancelled = false;
+    const loadActiveTabData = async () => {
+      if (activeTab === "teachers") {
+        const [tList, sList] = await Promise.all([
+          ensureTeachersLoaded(false),
+          ensureStudentsLoaded(false)
+        ]);
+        if (!cancelled) syncStatsIfChanged(tList, sList);
+      } else if (activeTab === "students") {
+        await ensureStudentsLoaded(false);
+      } else if (activeTab === "lesson-plans") {
+        await ensureTeachersLoaded(false);
+      } else if (activeTab === "attendance") {
+        const [tList, sList] = await Promise.all([
+          ensureTeachersLoaded(false),
+          ensureStudentsLoaded(false)
+        ]);
+        if (!cancelled) syncStatsIfChanged(tList, sList);
+      } else if (activeTab === "compliance") {
+        const [tList, sList] = await Promise.all([
+          ensureTeachersLoaded(false),
+          ensureStudentsLoaded(false)
+        ]);
+        if (!cancelled) syncStatsIfChanged(tList, sList);
+        loadComplianceData(false);
+        loadAcademicData(false);
+      } else if (activeTab === "academic") {
+        const [tList, sList] = await Promise.all([
+          ensureTeachersLoaded(false),
+          ensureStudentsLoaded(false)
+        ]);
+        if (!cancelled) syncStatsIfChanged(tList, sList);
+        loadAcademicData(false);
+      }
+    };
+    loadActiveTabData();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab]);
+
+  useEffect(() => {
+    setStudentsPage(1);
+  }, [studentSearchQuery, filterGrade, filterCommunity]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
   }, []);
+
+  const handleCopyToClipboard = async (value, fieldKey, label = "Value") => {
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(String(value));
+      setCopiedFieldKey(fieldKey);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => {
+        setCopiedFieldKey(null);
+      }, 1500);
+    } catch {
+      toast.error(`Could not copy ${label}.`);
+    }
+  };
+
+  const toggleTeacherExpanded = (teacherId) => {
+    setExpandedTeacherIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(teacherId)) next.delete(teacherId);
+      else next.add(teacherId);
+      return next;
+    });
+  };
+
+  const toggleRevealStudentPin = (studentId) => {
+    setRevealedPinIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(studentId)) next.delete(studentId);
+      else next.add(studentId);
+      return next;
+    });
+  };
+
+  const handleRecountStats = async () => {
+    setIsRecountingStats(true);
+    try {
+      invalidateAdminStatsCache();
+      const { stats: nextStats, teachers: nextTeachers, students: nextStudents } =
+        await recomputeAndSaveAdminStats({
+          updatedBy: user?.name || user?.email || "Admin",
+          forceFetch: true
+        });
+      setTeachers(nextTeachers);
+      setStudents(nextStudents);
+      setHasLoadedTeachers(true);
+      setHasLoadedStudents(true);
+      setStats(nextStats);
+      await loadOverviewMetrics(true);
+      toast.success("School counts refreshed from Firestore.");
+    } catch (err) {
+      toast.error("Failed to recount stats: " + (err.message || "Unknown error"));
+    } finally {
+      setIsRecountingStats(false);
+    }
+  };
+
+  const handleRefreshTeachers = async () => {
+    invalidateTeachersCache();
+    invalidateStudentsCache();
+    const [tList, sList] = await Promise.all([
+      ensureTeachersLoaded(true),
+      ensureStudentsLoaded(true)
+    ]);
+    const computed = computeAdminStatsFromLists(tList, sList);
+    setStats(computed);
+    saveAdminStats(computed, user?.name || user?.email || "Admin");
+    toast.success("Teachers & class enrollments refreshed.");
+  };
+
+  const handleRefreshStudents = async () => {
+    invalidateStudentsCache();
+    const sList = await ensureStudentsLoaded(true);
+    if (hasLoadedTeachers) {
+      const computed = computeAdminStatsFromLists(teachers, sList);
+      setStats(computed);
+      saveAdminStats(computed, user?.name || user?.email || "Admin");
+    } else {
+      const activeStudents = sList.filter((u) => u.role === "student");
+      const nextStats = {
+        ...stats,
+        totalStudents: activeStudents.length,
+        unassignedStudents: activeStudents.filter(
+          (s) => !Array.isArray(s.enrolledClasses) || s.enrolledClasses.length === 0
+        ).length
+      };
+      setStats(nextStats);
+      saveAdminStats(nextStats, user?.name || user?.email || "Admin");
+    }
+    toast.success("Student directory refreshed.");
+  };
+
+  const handleOpenUnassignedModal = async () => {
+    await Promise.all([ensureTeachersLoaded(false), ensureStudentsLoaded(false)]);
+    setIsUnassignedModalOpen(true);
+  };
 
   const handleOpenEditStudentModal = (student) => {
     setEditingStudent(student);
-    setEditStudentIntlName(student.internationalName || student.name || "");
-    setEditStudentNationalName(student.nationalName || "");
+    const intl = student.internationalName || "";
+    const nat = student.nationalName || "";
+    const base = student.name || "";
+    setEditStudentIntlName(intl || base);
+    setEditStudentNationalName(
+      nat || (intl && base && intl.trim().toLowerCase() !== base.trim().toLowerCase() ? base : "")
+    );
     setEditStudentCommunity(student.communityName || student.communityCenter || "");
     setEditStudentGrade(student.gradeLevel || student.grade || "Grade 1");
     setEditStudentError("");
@@ -1140,6 +1440,7 @@ export default function AdminDashboard() {
       setStudents(prev =>
         prev.map(s => (s.id === editingStudent.id ? { ...s, ...updateData } : s))
       );
+      invalidateStudentsCache();
 
       setEditStudentSuccess(true);
       setTimeout(() => {
@@ -1155,13 +1456,14 @@ export default function AdminDashboard() {
     }
   };
 
-  const handleOpenManageClassesModal = (student) => {
+  const handleOpenManageClassesModal = async (student) => {
+    const activeTeachers = hasLoadedTeachers ? teachers : await ensureTeachersLoaded(false);
     setSelectedManageStudent(student);
     setShowOnlyStudentGrade(true);
 
     // Format master list of all classes in school from teachers
     const masterClasses = [];
-    teachers.forEach(t => {
+    activeTeachers.forEach(t => {
       (t.assignments || []).forEach(asg => {
         const gradeVal = asg.gradeLevel || asg.grade || "Grade 1";
         const classSlug = `${gradeVal.replace(/\s+/g, '-').toLowerCase()}-${asg.subject.replace(/\s+/g, '-').toLowerCase()}`;
@@ -1192,6 +1494,8 @@ export default function AdminDashboard() {
       const studentRef = doc(db, "users", selectedManageStudent.id);
       const classTag = classItem.classTag;
 
+      let nextStudentsSnapshot = students;
+
       if (isEnrolled) {
         // Unenroll from specific classTag
         await updateDoc(studentRef, {
@@ -1203,7 +1507,8 @@ export default function AdminDashboard() {
         const updatedStudent = { ...selectedManageStudent, enrolledClasses: updatedEnrolledClasses };
 
         setSelectedManageStudent(updatedStudent);
-        setStudents(prev => prev.map(s => s.id === updatedStudent.id ? updatedStudent : s));
+        nextStudentsSnapshot = students.map(s => s.id === updatedStudent.id ? updatedStudent : s);
+        setStudents(nextStudentsSnapshot);
       } else {
         // Enroll into specific classTag
         await updateDoc(studentRef, {
@@ -1217,8 +1522,20 @@ export default function AdminDashboard() {
         const updatedStudent = { ...selectedManageStudent, enrolledClasses: updatedEnrolledClasses };
 
         setSelectedManageStudent(updatedStudent);
-        setStudents(prev => prev.map(s => s.id === updatedStudent.id ? updatedStudent : s));
+        nextStudentsSnapshot = students.map(s => s.id === updatedStudent.id ? updatedStudent : s);
+        setStudents(nextStudentsSnapshot);
       }
+
+      invalidateStudentsCache();
+      const nextUnassigned = nextStudentsSnapshot.filter(
+        (s) => s.role === "student" && (!Array.isArray(s.enrolledClasses) || s.enrolledClasses.length === 0)
+      ).length;
+      const nextStats = {
+        ...stats,
+        unassignedStudents: nextUnassigned
+      };
+      setStats(nextStats);
+      saveAdminStats(nextStats, user?.name || user?.email || "Admin");
     } catch (err) {
       console.error("Error toggling class enrollment:", err);
       toast.error("Failed to update class enrollment: " + err.message);
@@ -1247,7 +1564,8 @@ export default function AdminDashboard() {
       );
 
       setStudentProvisioningResult(result);
-      loadData();
+      invalidateStudentsCache();
+      await loadData({ refreshTeachers: false, refreshStudents: true });
     } catch (err) {
       setStudentProvisioningError(err.message || "Failed to provision student account.");
     } finally {
@@ -1266,41 +1584,28 @@ export default function AdminDashboard() {
   };
 
 
-  const loadData = async () => {
+  const loadData = async ({ refreshTeachers = true, refreshStudents = true } = {}) => {
     try {
-      // 1. Fetch Teachers
-      const qTeachers = query(collection(db, "users"), where("role", "==", "teacher"));
-      const snapTeachers = await getDocs(qTeachers);
-      const activeTeachers = snapTeachers.docs.map(doc => doc.data());
-      
-      const totalClasses = activeTeachers.reduce((acc, t) => acc + (t.assignments ? t.assignments.length : 0), 0);
+      const [activeTeachers, allStudents] = await Promise.all([
+        refreshTeachers
+          ? loadAdminTeachers(true)
+          : hasLoadedTeachers
+          ? Promise.resolve(teachers)
+          : loadAdminTeachers(false),
+        refreshStudents
+          ? loadAdminStudents(true)
+          : hasLoadedStudents
+          ? Promise.resolve(students)
+          : loadAdminStudents(false)
+      ]);
 
-      // 2. Fetch Students for Macro Enrollment Metrics
-      const qStudents = query(collection(db, "users"), where("role", "==", "student"));
-      const snapStudents = await getDocs(qStudents);
-      const allStudents = snapStudents.docs.map(doc => doc.data());
-
-      allStudents.sort((a, b) => {
-        const nameA = (formatStudentName(a) || a.internationalName || a.name || "").trim();
-        const nameB = (formatStudentName(b) || b.internationalName || b.name || "").trim();
-        return nameA.localeCompare(nameB, undefined, { sensitivity: 'base' });
-      });
-
-      const studentCount = allStudents.filter(u => u.role === "student").length;
-
-      const unassignedCount = allStudents.filter(s => {
-        if (s.role !== "student") return false;
-        return !s.enrolledClasses || s.enrolledClasses.length === 0;
-      }).length;
-      
+      const computed = computeAdminStatsFromLists(activeTeachers, allStudents);
       setTeachers(activeTeachers);
       setStudents(allStudents);
-      setStats({
-        totalTeachers: activeTeachers.length,
-        totalClasses,
-        totalStudents: studentCount,
-        unassignedStudents: unassignedCount
-      });
+      setHasLoadedTeachers(true);
+      setHasLoadedStudents(true);
+      setStats(computed);
+      saveAdminStats(computed, user?.name || user?.email || "Admin");
     } catch (e) {
       console.error("Error loading admin dashboard data", e);
     }
@@ -1422,6 +1727,7 @@ export default function AdminDashboard() {
       await provisionUserSecondary(email, password, profileData);
 
       setSuccess(true);
+      invalidateTeachersCache();
       setTimeout(() => {
         setIsModalOpen(false);
         setName("");
@@ -1430,7 +1736,7 @@ export default function AdminDashboard() {
         setAssignments([createDefaultAssignment()]);
         setSuccess(false);
         setIsLoading(false);
-        loadData();
+        loadData({ refreshTeachers: true, refreshStudents: false });
       }, 1200);
 
     } catch (err) {
@@ -1483,13 +1789,14 @@ export default function AdminDashboard() {
       });
 
       setEditSuccess(true);
+      invalidateTeachersCache();
       setTimeout(() => {
         setIsEditModalOpen(false);
         setEditingTeacher(null);
         setEditAssignments([]);
         setEditSuccess(false);
         setIsEditLoading(false);
-        loadData();
+        loadData({ refreshTeachers: true, refreshStudents: false });
       }, 1200);
 
     } catch (err) {
@@ -1533,8 +1840,10 @@ export default function AdminDashboard() {
 
       await Promise.all(updatePromises);
       await deleteDoc(doc(db, "users", teacherId));
+      invalidateTeachersCache();
+      invalidateStudentsCache();
       toast.success(`Teacher ${teacherName} deleted and student enrollments cleaned up.`);
-      loadData();
+      loadData({ refreshTeachers: true, refreshStudents: true });
     } catch (err) {
       toast.error("Failed to delete teacher and clean up student enrollments: " + err.message);
     }
@@ -1560,8 +1869,10 @@ export default function AdminDashboard() {
       const vocabDeletes = vocabSnap.docs.map(v => deleteDoc(v.ref));
 
       await Promise.all([...diaryDeletes, ...vocabDeletes]);
+      invalidateStudentsCache();
+      invalidateAdminStatsCache();
       toast.success(`Student ${studentName || ''} deleted successfully.`);
-      loadData();
+      loadData({ refreshTeachers: false, refreshStudents: true });
     } catch (err) {
       toast.error("Failed to delete student document: " + err.message);
     }
@@ -1601,6 +1912,9 @@ export default function AdminDashboard() {
       ];
 
       await Promise.all(purgePromises);
+      invalidateCache(ADMIN_COMPLIANCE_CACHE_KEY);
+      invalidateCache(ADMIN_PENDING_COUNTS_CACHE_KEY);
+      await loadComplianceData(true);
       toast.success(`Cleaned up ${purgePromises.length} ghost submission(s)!`);
     } catch (err) {
       toast.error("Failed to clean up ghost submissions: " + err.message);
@@ -1608,7 +1922,10 @@ export default function AdminDashboard() {
   };
 
   // Open Bulk Reassign Student Modal
-  const handleOpenReassignModal = (student) => {
+  const handleOpenReassignModal = async (student) => {
+    if (!hasLoadedTeachers) {
+      await ensureTeachersLoaded(false);
+    }
     setReassigningStudent(student);
     setSelectedClasses(Array.isArray(student.enrolledClasses) ? [...student.enrolledClasses] : []);
     setReassignClassSearchQuery("");
@@ -1652,13 +1969,14 @@ export default function AdminDashboard() {
       });
 
       setReassignSuccess(true);
+      invalidateStudentsCache();
       setTimeout(() => {
         setIsReassignModalOpen(false);
         setReassigningStudent(null);
         setSelectedClasses([]);
         setReassignSuccess(false);
         setIsReassignLoading(false);
-        loadData();
+        loadData({ refreshTeachers: false, refreshStudents: true });
       }, 1200);
     } catch (err) {
       setIsReassignLoading(false);
@@ -3088,158 +3406,355 @@ export default function AdminDashboard() {
         </div>
       </div>
 
-      {/* Metric overview cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5 print:hidden">
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-xs flex items-center space-x-4 transition-colors">
-          <div className="p-3 bg-brand-50 dark:bg-brand-900/30 text-brand-700 dark:text-brand-400 rounded-xl transition-colors">
-            <Users className="h-5 w-5" />
-          </div>
-          <div>
-            <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider transition-colors">Teachers</span>
-            <h3 className="text-xl font-bold text-slate-800 dark:text-slate-100 mt-0.5 transition-colors">{stats.totalTeachers}</h3>
-          </div>
-        </div>
-
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-xs flex items-center space-x-4 transition-colors">
-          <div className="p-3 bg-teal-50 dark:bg-teal-900/30 text-teal-700 dark:text-teal-400 rounded-xl transition-colors">
-            <BookOpen className="h-5 w-5" />
-          </div>
-          <div>
-            <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider transition-colors">Classes</span>
-            <h3 className="text-xl font-bold text-slate-800 dark:text-slate-100 mt-0.5 transition-colors">{stats.totalClasses}</h3>
-          </div>
-        </div>
-
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-xs flex items-center space-x-4 transition-colors">
-          <div className="p-3 bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 rounded-xl transition-colors">
-            <UserCheck className="h-5 w-5" />
-          </div>
-          <div>
-            <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider transition-colors">Students</span>
-            <h3 className="text-xl font-bold text-slate-800 dark:text-slate-100 mt-0.5 transition-colors">{stats.totalStudents}</h3>
-          </div>
-        </div>
-
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-xs flex items-center justify-between transition-colors">
-          <div className="flex items-center space-x-4">
-            <div className="p-3 bg-red-50 dark:bg-red-900/30 text-red-700 dark:text-red-400 rounded-xl transition-colors">
-              <AlertCircle className="h-5 w-5" />
-            </div>
-            <div>
-              <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider transition-colors">Unassigned</span>
-              <h3 className="text-xl font-bold text-slate-800 dark:text-slate-100 mt-0.5 transition-colors">{stats.unassignedStudents}</h3>
-            </div>
-          </div>
-          {stats.unassignedStudents > 0 && (
-            <button
-              onClick={() => setIsUnassignedModalOpen(true)}
-              className="text-xs font-bold text-red-700 dark:text-red-400 bg-red-50 dark:bg-red-900/30 hover:bg-red-100 dark:hover:bg-red-900/50 border border-red-200 dark:border-red-800/50 px-3 py-1.5 rounded-xl transition-all cursor-pointer shadow-xs"
-            >
-              Reassign
-            </button>
-          )}
-        </div>
-      </div>
+      {/* TAB 0: ADMIN OVERVIEW LANDING */}
+      {activeTab === "overview" && (
+        <AdminOverviewTab
+          stats={stats}
+          isLoadingOverview={isOverviewLoading}
+          isRecountingStats={isRecountingStats}
+          pendingLessonPlansCount={pendingLessonPlansCount}
+          pendingVocabCount={pendingVocabCount}
+          pendingDiaryCount={pendingDiaryCount}
+          academicCalendar={academicCalendar}
+          onNavigateTab={navigateToTab}
+          onOpenUnassignedModal={handleOpenUnassignedModal}
+          onOpenAddTeacher={() => setIsModalOpen(true)}
+          onOpenAddStudent={() => setIsStudentModalOpen(true)}
+          onOpenTermCalendar={() => {
+            setCalendarDraft(academicCalendarRef.current);
+            setIsTermCalendarModalOpen(true);
+          }}
+          onOpenStorageModal={handleOpenStorageModal}
+          onRecountStats={handleRecountStats}
+        />
+      )}
 
       {/* TAB 1: FACULTY DIRECTORY */}
       {activeTab === "teachers" && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xs overflow-hidden transition-colors animate-fade-in">
-          <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/20 flex items-center justify-between transition-colors">
-            <h2 className="text-base font-bold text-slate-800 dark:text-slate-100 font-heading transition-colors">Teachers</h2>
-            <span className="text-xs text-slate-500 dark:text-slate-400 font-semibold bg-white dark:bg-slate-800 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 transition-colors">
-              {teachers.length} Active
-            </span>
-          </div>
+        (() => {
+          const normalizedSearch = teacherSearchQuery
+            .toLowerCase()
+            .replace(/[\s\-_]+/g, " ")
+            .trim();
 
-          {teachers.length > 0 ? (
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-left">
-                <thead>
-                  <tr className="border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/50 text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider transition-colors">
-                    <th className="px-6 py-3">Teacher</th>
-                    <th className="px-6 py-3">Email Address</th>
-                    <th className="px-6 py-3">Classroom Master Schedule & Enrollment</th>
-                    <th className="px-6 py-3 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors">
-                  {teachers.map((teacher) => (
-                    <tr key={teacher.id} className="hover:bg-slate-50/10 dark:hover:bg-slate-800/30 transition-colors">
-                      <td className="px-6 py-4">
-                        <div className="flex items-center space-x-3">
-                          <img 
-                            src={teacher.avatar} 
-                            alt={teacher.name} 
-                            className="h-9 w-9 rounded-full border border-slate-100 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 transition-colors"
-                          />
-                          <span className="font-bold text-slate-800 dark:text-slate-200 transition-colors">{formatDisplayName(teacher.name)}</span>
-                        </div>
-                      </td>
-                      <td className="px-6 py-4 text-slate-500 dark:text-slate-400 transition-colors">{teacher.email}</td>
-                      <td className="px-6 py-4">
-                        <div className="flex flex-wrap gap-2">
-                          {teacher.assignments && teacher.assignments.length > 0 ? (
-                            teacher.assignments.map((asg, idx) => {
-                              const count = getAssignmentStudentCount(teacher.id, asg);
-                              return (
-                                <div
-                                  key={idx}
-                                  className="inline-flex items-center space-x-2 px-3 py-1.5 rounded-xl bg-brand-50 dark:bg-brand-900/30 text-brand-700 dark:text-brand-400 text-xs font-bold border border-brand-100/50 dark:border-brand-800/50 transition-colors shadow-2xs"
-                                >
-                                  <GraduationCap className="h-3.5 w-3.5 shrink-0 text-brand-600 dark:text-brand-500" />
-                                  <span>{asg.grade || asg.gradeLevel} - {asg.subject}</span>
-                                  <span className="inline-flex items-center justify-center bg-brand-600 dark:bg-brand-500 text-white text-[10px] font-extrabold px-2 py-0.5 rounded-full ml-1">
-                                    {count} {count === 1 ? "Student" : "Students"}
-                                  </span>
+          const doesAssignmentMatch = (asg) => {
+            if (!normalizedSearch) return false;
+            const g = asg.grade || asg.gradeLevel || "";
+            const subj = asg.subject || "";
+            const combined = `${g} ${subj}`.toLowerCase().replace(/[\s\-_]+/g, " ").trim();
+            return combined.includes(normalizedSearch);
+          };
+
+          const filteredTeachers = teachers.filter((t) => {
+            if (!normalizedSearch) return true;
+            const nameMatch = (formatDisplayName(t.name) || "").toLowerCase().includes(normalizedSearch);
+            const emailMatch = (t.email || "").toLowerCase().includes(normalizedSearch);
+            const classMatch = (t.assignments || []).some(doesAssignmentMatch);
+            return nameMatch || emailMatch || classMatch;
+          });
+
+          return (
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xs transition-colors animate-fade-in">
+              <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/20 rounded-t-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors">
+                <div className="flex items-center gap-3">
+                  <h2 className="text-base font-bold text-slate-800 dark:text-slate-100 font-heading transition-colors">
+                    Teachers
+                  </h2>
+                  <span className="text-xs text-slate-500 dark:text-slate-400 font-semibold bg-white dark:bg-slate-800 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 transition-colors">
+                    {filteredTeachers.length} Active
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-2.5 w-full sm:w-auto">
+                  <div className="relative flex-1 sm:w-64">
+                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400 dark:text-slate-500" />
+                    <input
+                      type="text"
+                      placeholder="Search teacher or class..."
+                      value={teacherSearchQuery}
+                      onChange={(e) => setTeacherSearchQuery(e.target.value)}
+                      className="w-full text-xs border border-slate-200 dark:border-slate-700 rounded-xl pl-9 pr-8 py-2 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:border-brand-500 transition-colors"
+                    />
+                    {teacherSearchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setTeacherSearchQuery("")}
+                        aria-label="Clear teacher search"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 cursor-pointer"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  <AdminTooltip label="Refresh Teachers & Enrollment" align="right" position="bottom">
+                    <button
+                      type="button"
+                      onClick={handleRefreshTeachers}
+                      disabled={isLoadingTeachers}
+                      aria-label="Refresh Teachers & Enrollment"
+                      className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-500 dark:text-slate-400 hover:text-brand-600 dark:hover:text-brand-400 hover:border-brand-200 dark:hover:border-brand-700 transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${isLoadingTeachers ? "animate-spin" : ""}`} />
+                    </button>
+                  </AdminTooltip>
+                </div>
+              </div>
+
+              {isLoadingTeachers && !hasLoadedTeachers ? (
+                <div className="py-16 flex flex-col items-center justify-center gap-2 text-slate-400 dark:text-slate-500 text-xs font-medium">
+                  <RefreshCw className="h-5 w-5 animate-spin text-brand-500" />
+                  <span>Loading faculty directory...</span>
+                </div>
+              ) : filteredTeachers.length > 0 ? (
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-left">
+                    <thead>
+                      <tr className="border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/50 text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider transition-colors">
+                        <th className="px-6 py-3">Teacher</th>
+                        <th className="px-6 py-3">Classes &amp; Enrollment</th>
+                        <th className="px-6 py-3 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors">
+                      {filteredTeachers.map((teacher, rowIdx) => {
+                        const assignmentsList = teacher.assignments || [];
+                        const classCount = assignmentsList.length;
+                        const totalUniqueStudents = getTeacherTotalRosterCount(teacher.id);
+                        const hasMatchingClass = normalizedSearch && assignmentsList.some(doesAssignmentMatch);
+                        const isExpanded = expandedTeacherIds.has(teacher.id) || hasMatchingClass;
+                        const previewClasses = assignmentsList.slice(0, 2);
+                        const remainingCount = Math.max(0, classCount - 2);
+                        const emptyClassCount = assignmentsList.filter(
+                          (asg) => getAssignmentStudentCount(teacher.id, asg) === 0
+                        ).length;
+                        const tooltipPos = rowIdx === 0 ? "bottom" : "top";
+
+                        return (
+                          <React.Fragment key={teacher.id}>
+                            <tr
+                              onClick={() => classCount > 0 && toggleTeacherExpanded(teacher.id)}
+                              className={`transition-colors ${
+                                classCount > 0 ? "cursor-pointer" : ""
+                              } ${
+                                isExpanded
+                                  ? "bg-brand-50/30 dark:bg-brand-950/20"
+                                  : "hover:bg-slate-50/60 dark:hover:bg-slate-800/30"
+                              }`}
+                            >
+                              {/* Merged Teacher + Email Column */}
+                              <td className="px-6 py-3.5 align-middle">
+                                <div className="flex items-center space-x-3">
+                                  <img
+                                    src={teacher.photoURL || teacher.avatar}
+                                    alt={teacher.name}
+                                    className="h-9 w-9 rounded-full border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 object-cover shrink-0 transition-colors"
+                                  />
+                                  <div className="min-w-0">
+                                    <div className="font-bold text-sm text-slate-800 dark:text-slate-100 whitespace-nowrap truncate">
+                                      {formatDisplayName(teacher.name)}
+                                    </div>
+                                    <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                                      {teacher.email}
+                                    </div>
+                                  </div>
                                 </div>
-                              );
-                            })
-                          ) : (
-                            <span className="text-slate-400 dark:text-slate-500 italic transition-colors">No Assignments</span>
-                          )}
-                        </div>
-                      </td>
-                      <td className="px-6 py-4 text-right">
-                        <div className="flex items-center justify-end space-x-2">
-                          {/* Send Password Reset Magic Link */}
-                          <button
-                            onClick={() => handleSendResetEmail(teacher.email)}
-                            title="Send Password Reset Magic Link"
-                            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-400 dark:text-slate-500 hover:text-amber-600 dark:hover:text-amber-400 hover:border-amber-100 dark:hover:border-amber-800/50 transition-colors cursor-pointer"
-                          >
-                            <Key className="h-3.5 w-3.5" />
-                          </button>
-                          
-                          {/* Edit Assignments Button */}
-                          <button
-                            onClick={() => handleOpenEditModal(teacher)}
-                            title="Edit Class Assignments & Schedule"
-                            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-400 dark:text-slate-500 hover:text-brand-600 dark:hover:text-brand-400 hover:border-brand-100 dark:hover:border-brand-800/50 transition-colors cursor-pointer"
-                          >
-                            <Pencil className="h-3.5 w-3.5" />
-                          </button>
+                              </td>
 
-                          {/* Delete Teacher Button */}
-                          <button
-                            onClick={() => handleDeleteTeacher(teacher.id, teacher.name)}
-                            title="Delete Teacher Account"
-                            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-400 dark:text-slate-500 hover:text-red-500 dark:hover:text-red-400 hover:border-red-100 dark:hover:border-red-800/50 transition-colors cursor-pointer"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                              {/* Compact Class Summary + Preview Pills */}
+                              <td className="px-6 py-3.5 align-middle">
+                                {classCount > 0 ? (
+                                  <div className="space-y-1.5">
+                                    <div className="flex items-center flex-wrap gap-2 text-xs">
+                                      <span className="font-bold text-slate-700 dark:text-slate-200">
+                                        {classCount} {classCount === 1 ? "Class" : "Classes"} · {totalUniqueStudents}{" "}
+                                        {totalUniqueStudents === 1 ? "Student" : "Students"}
+                                      </span>
+                                      {emptyClassCount > 0 && (
+                                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200/80 dark:border-amber-800/60">
+                                          {emptyClassCount} empty
+                                        </span>
+                                      )}
+                                    </div>
+
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      {previewClasses.map((asg, idx) => {
+                                        const count = getAssignmentStudentCount(teacher.id, asg);
+                                        const isEmpty = count === 0;
+                                        return (
+                                          <span
+                                            key={idx}
+                                            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg text-[11px] font-semibold border transition-colors ${
+                                              isEmpty
+                                                ? "bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-400 border-amber-300/70 dark:border-amber-700/60"
+                                                : "bg-brand-50 dark:bg-brand-900/30 text-brand-700 dark:text-brand-300 border-brand-100 dark:border-brand-800/60"
+                                            }`}
+                                          >
+                                            <span>{asg.grade || asg.gradeLevel} - {asg.subject}</span>
+                                            <span
+                                              className={`px-1.5 py-0.2 rounded-full text-[10px] font-extrabold ${
+                                                isEmpty
+                                                  ? "bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-300"
+                                                  : "bg-brand-600 dark:bg-brand-500 text-white"
+                                              }`}
+                                            >
+                                              {count}
+                                            </span>
+                                          </span>
+                                        );
+                                      })}
+
+                                      {remainingCount > 0 && (
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            toggleTeacherExpanded(teacher.id);
+                                          }}
+                                          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-[11px] font-bold border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:border-brand-300 dark:hover:border-brand-600 hover:text-brand-600 dark:hover:text-brand-400 transition-colors cursor-pointer"
+                                        >
+                                          <span>{isExpanded ? "Collapse" : `+${remainingCount} more`}</span>
+                                          {isExpanded ? (
+                                            <ChevronUp className="h-3 w-3" />
+                                          ) : (
+                                            <ChevronDown className="h-3 w-3" />
+                                          )}
+                                        </button>
+                                      )}
+
+                                      {remainingCount === 0 && classCount > 0 && (
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            toggleTeacherExpanded(teacher.id);
+                                          }}
+                                          aria-label={isExpanded ? "Hide schedule details" : "Show schedule details"}
+                                          className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-lg text-[11px] font-semibold text-slate-400 dark:text-slate-500 hover:text-brand-600 dark:hover:text-brand-400 transition-colors cursor-pointer"
+                                        >
+                                          {isExpanded ? (
+                                            <ChevronUp className="h-3.5 w-3.5" />
+                                          ) : (
+                                            <ChevronDown className="h-3.5 w-3.5" />
+                                          )}
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <span className="text-slate-400 dark:text-slate-500 italic">No Assignments</span>
+                                )}
+                              </td>
+
+                              {/* Actions with Styled Hover Tooltips */}
+                              <td className="px-6 py-3.5 text-right align-middle" onClick={(e) => e.stopPropagation()}>
+                                <div className="flex items-center justify-end space-x-2">
+                                  <AdminTooltip label="Send Password Reset" align="right" position={tooltipPos}>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleSendResetEmail(teacher.email)}
+                                      aria-label="Send Password Reset"
+                                      className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-400 dark:text-slate-500 hover:text-amber-600 dark:hover:text-amber-400 hover:border-amber-200 dark:hover:border-amber-800/60 transition-colors cursor-pointer"
+                                    >
+                                      <Key className="h-3.5 w-3.5" />
+                                    </button>
+                                  </AdminTooltip>
+
+                                  <AdminTooltip label="Edit Classes & Schedule" align="right" position={tooltipPos}>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenEditModal(teacher)}
+                                      aria-label="Edit Classes & Schedule"
+                                      className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-400 dark:text-slate-500 hover:text-brand-600 dark:hover:text-brand-400 hover:border-brand-200 dark:hover:border-brand-800/60 transition-colors cursor-pointer"
+                                    >
+                                      <Pencil className="h-3.5 w-3.5" />
+                                    </button>
+                                  </AdminTooltip>
+
+                                  <AdminTooltip label="Delete Teacher" align="right" position={tooltipPos}>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteTeacher(teacher.id, teacher.name)}
+                                      aria-label="Delete Teacher"
+                                      className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-400 dark:text-slate-500 hover:text-red-500 dark:hover:text-red-400 hover:border-red-200 dark:hover:border-red-800/60 transition-colors cursor-pointer"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </button>
+                                  </AdminTooltip>
+                                </div>
+                              </td>
+                            </tr>
+
+                            {/* Expandable Class Drawer */}
+                            {isExpanded && classCount > 0 && (
+                              <tr className="bg-slate-50/75 dark:bg-slate-800/35">
+                                <td colSpan={3} className="px-6 py-4">
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                                    {assignmentsList.map((asg, idx) => {
+                                      const count = getAssignmentStudentCount(teacher.id, asg);
+                                      const isEmpty = count === 0;
+                                      const isMatch = doesAssignmentMatch(asg);
+                                      return (
+                                        <div
+                                          key={idx}
+                                          className={`flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border transition-colors ${
+                                            isMatch
+                                              ? "ring-2 ring-brand-500/60 bg-brand-50/70 dark:bg-brand-900/30 border-brand-200 dark:border-brand-700"
+                                              : isEmpty
+                                              ? "bg-white dark:bg-slate-900/80 border-amber-200/80 dark:border-amber-800/50"
+                                              : "bg-white dark:bg-slate-900/80 border-slate-200/80 dark:border-slate-700/70"
+                                          }`}
+                                        >
+                                          <div className="min-w-0">
+                                            <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
+                                              <GraduationCap
+                                                className={`h-3.5 w-3.5 shrink-0 ${
+                                                  isEmpty
+                                                    ? "text-amber-500 dark:text-amber-400"
+                                                    : "text-brand-600 dark:text-brand-400"
+                                                }`}
+                                              />
+                                              <span className="truncate">
+                                                {asg.grade || asg.gradeLevel} - {asg.subject}
+                                              </span>
+                                            </div>
+                                            <div className="flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400 mt-0.5">
+                                              <Clock className="h-3 w-3 shrink-0" />
+                                              <span className="truncate">{formatScheduleString(asg)}</span>
+                                            </div>
+                                          </div>
+                                          <span
+                                            className={`shrink-0 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold ${
+                                              isEmpty
+                                                ? "bg-slate-100 dark:bg-slate-800 text-amber-700 dark:text-amber-300 border border-amber-300/70 dark:border-amber-700/60"
+                                                : "bg-brand-600 dark:bg-brand-500 text-white"
+                                            }`}
+                                          >
+                                            {count} {count === 1 ? "Student" : "Students"}
+                                          </span>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                </td>
+                              </tr>
+                            )}
+                          </React.Fragment>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="py-16 text-center text-slate-400 dark:text-slate-500 text-sm transition-colors">
+                  {teacherSearchQuery
+                    ? `No teachers or classes match "${teacherSearchQuery}".`
+                    : "No instructors provisioned yet."}
+                </div>
+              )}
             </div>
-          ) : (
-            <div className="py-16 text-center text-slate-400 dark:text-slate-500 text-sm transition-colors">
-              No instructors provisioned yet.
-            </div>
-          )}
-        </div>
+          );
+        })()
       )}
 
       {/* TAB 2: GLOBAL STUDENT DIRECTORY */}
@@ -3255,7 +3770,7 @@ export default function AdminDashboard() {
 
           const displayedStudents = students.filter(s => {
             const term = studentSearchQuery.toLowerCase();
-            const matchesSearch = `${s.name || ''} ${s.internationalName || ''} ${s.studentCode || ''} ${s.gradeLevel || s.grade || ''} ${s.communityName || s.communityCenter || ''}`.toLowerCase().includes(term);
+            const matchesSearch = `${s.name || ''} ${s.internationalName || ''} ${s.nationalName || ''} ${s.studentCode || ''} ${s.gradeLevel || s.grade || ''} ${s.communityName || s.communityCenter || ''}`.toLowerCase().includes(term);
             
             const sGrade = s.gradeLevel || s.grade || "Unassigned";
             const matchesGrade = filterGrade === "All" || sGrade === filterGrade;
@@ -3270,6 +3785,11 @@ export default function AdminDashboard() {
             return nameA.localeCompare(nameB, undefined, { sensitivity: 'base' });
           });
 
+          const totalPages = Math.max(1, Math.ceil(displayedStudents.length / STUDENTS_PER_PAGE));
+          const safePage = Math.min(studentsPage, totalPages);
+          const startIdx = (safePage - 1) * STUDENTS_PER_PAGE;
+          const endIdx = startIdx + STUDENTS_PER_PAGE;
+
           return (
             <div className="space-y-4 animate-fade-in">
               {/* Print-only Report Header */}
@@ -3277,7 +3797,7 @@ export default function AdminDashboard() {
                 <div className="flex items-center justify-between">
                   <div>
                     <h1 className="text-2xl font-bold font-heading">Washington School International (Online) — Global Student Directory</h1>
-                    <p className="text-sm text-slate-600 mt-1">Student Account Credentials & Access Roster</p>
+                    <p className="text-sm text-slate-600 mt-1">Student Account Credentials &amp; Access Roster</p>
                   </div>
                   <div className="text-right text-xs text-slate-600 font-mono space-y-0.5">
                     <div>Date Generated: {new Date().toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" })}</div>
@@ -3289,8 +3809,8 @@ export default function AdminDashboard() {
               </div>
 
               {/* Search & Filter Bar */}
-              <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-2xl p-4 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4 transition-colors print:hidden">
-                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full md:w-auto flex-1">
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-4 transition-colors print:hidden">
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full lg:w-auto flex-1">
                   {/* Search Input */}
                   <div className="relative w-full sm:w-64">
                     <Search className="absolute left-3.5 top-2.5 h-4 w-4 text-slate-400 dark:text-slate-500" />
@@ -3332,114 +3852,309 @@ export default function AdminDashboard() {
                   </select>
                 </div>
 
-                <div className="flex items-center space-x-3 shrink-0">
+                <div className="flex flex-wrap items-center gap-2.5 shrink-0">
                   <button
+                    type="button"
+                    onClick={() => setShowAllPins((prev) => !prev)}
+                    className={`inline-flex items-center space-x-2 px-3.5 py-2 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
+                      showAllPins
+                        ? "border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/30 text-amber-800 dark:text-amber-300"
+                        : "border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700"
+                    }`}
+                  >
+                    {showAllPins ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    <span>{showAllPins ? "Hide PINs" : "Show All PINs"}</span>
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => window.print()}
-                    className="inline-flex items-center space-x-2 px-4 py-2 rounded-xl bg-slate-950 dark:bg-brand-600 hover:bg-brand-600 dark:hover:bg-brand-500 text-white text-xs font-bold shadow-xs transition-all cursor-pointer"
+                    className="inline-flex items-center space-x-2 px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold transition-all cursor-pointer"
                   >
                     <Printer className="h-4 w-4" />
                     <span>Print / Save PDF</span>
                   </button>
-                  <span className="text-xs text-slate-400 dark:text-slate-500 font-semibold hidden lg:block">
-                    Total Master List: {students.length} Students
-                  </span>
                 </div>
               </div>
 
-              <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden transition-colors print:border-none print:shadow-none print:bg-white">
-                <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/20 dark:bg-slate-800/20 flex items-center justify-between transition-colors print:hidden">
-                  <h2 className="text-base font-bold text-slate-800 dark:text-slate-100 font-heading transition-colors">Global Student Master List</h2>
-                  <span className="text-xs text-slate-400 dark:text-slate-500 font-semibold bg-white dark:bg-slate-800 px-2.5 py-1 rounded-lg border border-slate-100 dark:border-slate-700 transition-colors">
-                    {displayedStudents.length} Displayed
-                  </span>
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xs transition-colors print:border-none print:shadow-none print:bg-white">
+                <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/20 dark:bg-slate-800/20 rounded-t-2xl flex items-center justify-between transition-colors print:hidden">
+                  <h2 className="text-base font-bold text-slate-800 dark:text-slate-100 font-heading transition-colors">
+                    Global Student Master List
+                  </h2>
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs text-slate-500 dark:text-slate-400 font-semibold bg-white dark:bg-slate-800 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 transition-colors">
+                      {displayedStudents.length} Displayed
+                    </span>
+                    <AdminTooltip label="Refresh Student List" align="right" position="bottom">
+                      <button
+                        type="button"
+                        onClick={handleRefreshStudents}
+                        disabled={isLoadingStudents}
+                        aria-label="Refresh Student List"
+                        className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-500 dark:text-slate-400 hover:text-brand-600 dark:hover:text-brand-400 hover:border-brand-200 dark:hover:border-brand-700 transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw className={`h-3.5 w-3.5 ${isLoadingStudents ? "animate-spin" : ""}`} />
+                      </button>
+                    </AdminTooltip>
+                  </div>
                 </div>
 
-                {students.length > 0 ? (
-                  <div className="overflow-x-auto print:overflow-visible">
-                    <table className="w-full border-collapse text-left print:text-black">
-                      <thead>
-                        <tr className="border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/50 text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider transition-colors print:bg-slate-100 print:text-slate-900 print:border-slate-300">
-                          <th className="px-6 py-3">Name</th>
-                          <th className="px-6 py-3">Grade</th>
-                          <th className="px-6 py-3">Community</th>
-                          <th className="px-6 py-3">Student Code</th>
-                          <th className="px-6 py-3">PIN</th>
-                          <th className="px-6 py-3 text-right print:hidden">Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors print:divide-slate-200 print:text-slate-900">
-                        {displayedStudents.map((student) => (
-                          <tr key={student.id} className="hover:bg-slate-50/10 dark:hover:bg-slate-800/30 transition-colors print:hover:bg-transparent">
-                            <td className="px-6 py-4">
-                              <div className="flex items-center space-x-3">
-                                <div className="h-8 w-8 rounded-full bg-brand-50 dark:bg-brand-900/30 border border-brand-100/50 dark:border-brand-800/50 flex items-center justify-center font-bold text-xs text-brand-600 dark:text-brand-400 uppercase print:hidden">
-                                  {(student.internationalName || student.name || "ST").substring(0, 2)}
-                                </div>
-                                <div>
-                                  <div className="font-bold text-slate-800 dark:text-slate-200 print:text-black">{formatStudentName(student)}</div>
-                                  {student.email && <div className="text-[10px] text-slate-400 font-mono print:text-slate-600">{student.email}</div>}
-                                </div>
-                              </div>
-                            </td>
-                            <td className="px-6 py-4 text-slate-700 dark:text-slate-300 print:text-black">
-                              <span className="inline-flex px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-bold border border-slate-200/60 dark:border-slate-700/60 print:bg-transparent print:border-none print:p-0">
-                                {student.gradeLevel || student.grade || "Unassigned"}
-                              </span>
-                            </td>
-                            <td className="px-6 py-4 text-slate-600 dark:text-slate-400 print:text-black">
-                              {student.communityName || student.communityCenter ? (
-                                <span className="inline-flex items-center space-x-1.5">
-                                  <Building2 className="h-3.5 w-3.5 text-slate-400 print:hidden" />
-                                  <span>{student.communityName || student.communityCenter}</span>
-                                </span>
-                              ) : (
-                                <span className="text-slate-400 dark:text-slate-600 italic">Unassigned</span>
-                              )}
-                            </td>
-                            <td className="px-6 py-4">
-                              <span className="font-mono font-bold bg-brand-50 dark:bg-brand-900/30 text-brand-700 dark:text-brand-300 px-2.5 py-1 rounded-lg tracking-wider border border-brand-100/50 dark:border-brand-800/50 text-xs print:bg-transparent print:border-none print:p-0 print:text-black">
-                                {student.studentCode || "—"}
-                              </span>
-                            </td>
-                            <td className="px-6 py-4">
-                              <span className="font-mono font-bold bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400 px-2.5 py-1 rounded-lg tracking-widest border border-amber-200/50 dark:border-amber-800/50 text-xs print:bg-transparent print:border-none print:p-0 print:text-black">
-                                {student.defaultPin || "—"}
-                              </span>
-                            </td>
-                            <td className="px-6 py-4 text-right print:hidden">
-                              <div className="flex items-center justify-end space-x-1.5">
-                                <button
-                                  onClick={() => handleOpenEditStudentModal(student)}
-                                  title="Edit Student Basic Demographic Information"
-                                  className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:text-brand-600 dark:hover:text-brand-400 hover:border-brand-200 dark:hover:border-brand-800 transition-colors cursor-pointer"
-                                >
-                                  <Pencil className="h-3.5 w-3.5" />
-                                </button>
-                                <button
-                                  onClick={() => handleOpenManageClassesModal(student)}
-                                  title="Manage Student Class Enrollments"
-                                  className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-lg border border-brand-200 dark:border-brand-800 text-brand-600 dark:text-brand-400 bg-brand-50/50 dark:bg-brand-900/20 hover:bg-brand-100 dark:hover:bg-brand-900/40 transition-colors cursor-pointer"
-                                >
-                                  <BookOpen className="h-3.5 w-3.5" />
-                                  <span className="text-xs font-bold">Manage Classes</span>
-                                </button>
-                                <button
-                                  onClick={() => handleDeleteStudent(student.id, formatStudentName(student))}
-                                  title="Permanently Delete Student Account from Global Master List"
-                                  className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-400 dark:text-slate-500 hover:text-red-500 dark:hover:text-red-400 hover:border-red-100 dark:hover:border-red-800/50 transition-colors cursor-pointer"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                {isLoadingStudents && !hasLoadedStudents ? (
+                  <div className="py-16 flex flex-col items-center justify-center gap-2 text-slate-400 dark:text-slate-500 text-xs font-medium print:hidden">
+                    <RefreshCw className="h-5 w-5 animate-spin text-brand-500" />
+                    <span>Loading student master list...</span>
                   </div>
+                ) : displayedStudents.length > 0 ? (
+                  <>
+                    <div className="overflow-x-auto print:overflow-visible">
+                      <table className="w-full border-collapse text-left print:text-black">
+                        <thead>
+                          <tr className="border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/50 text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider transition-colors print:bg-slate-100 print:text-slate-900 print:border-slate-300">
+                            <th className="px-6 py-3">Name</th>
+                            <th className="px-6 py-3">Grade</th>
+                            <th className="px-6 py-3">Community</th>
+                            <th className="px-6 py-3">Student Code</th>
+                            <th className="px-6 py-3">PIN</th>
+                            <th className="px-6 py-3 text-right print:hidden">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors print:divide-slate-200 print:text-slate-900">
+                          {displayedStudents.map((student, idx) => {
+                            const isVisibleOnPage = idx >= startIdx && idx < endIdx;
+                            const isPinRevealed = showAllPins || revealedPinIds.has(student.id);
+                            const codeCopyKey = `code_${student.id}`;
+                            const pinCopyKey = `pin_${student.id}`;
+                            const isCodeCopied = copiedFieldKey === codeCopyKey;
+                            const isPinCopied = copiedFieldKey === pinCopyKey;
+                            const enrolledCount = Array.isArray(student.enrolledClasses)
+                              ? student.enrolledClasses.length
+                              : 0;
+                            const tooltipPos = idx === startIdx ? "bottom" : "top";
+
+                            return (
+                              <tr
+                                key={student.id}
+                                className={
+                                  isVisibleOnPage
+                                    ? "hover:bg-slate-50/40 dark:hover:bg-slate-800/30 transition-colors print:hover:bg-transparent"
+                                    : "hidden print:table-row"
+                                }
+                              >
+                                <td className="px-6 py-4">
+                                  <div className="flex items-center space-x-3">
+                                    <div className="h-8 w-8 rounded-full bg-brand-50 dark:bg-brand-900/30 border border-brand-100/50 dark:border-brand-800/50 flex items-center justify-center font-bold text-xs text-brand-600 dark:text-brand-400 uppercase shrink-0 print:hidden">
+                                      {getStudentInitials(student)}
+                                    </div>
+                                    <div>
+                                      <div className="font-bold text-slate-800 dark:text-slate-200 print:text-black">
+                                        {formatStudentName(student)}
+                                      </div>
+                                      {student.email && (
+                                        <div className="text-[10px] text-slate-400 font-mono print:text-slate-600">
+                                          {student.email}
+                                        </div>
+                                      )}
+                                    </div>
+                                  </div>
+                                </td>
+                                <td className="px-6 py-4 text-slate-700 dark:text-slate-300 print:text-black">
+                                  <span className="inline-flex px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-bold border border-slate-200/60 dark:border-slate-700/60 print:bg-transparent print:border-none print:p-0">
+                                    {student.gradeLevel || student.grade || "Unassigned"}
+                                  </span>
+                                </td>
+                                <td className="px-6 py-4 text-slate-600 dark:text-slate-400 print:text-black">
+                                  {student.communityName || student.communityCenter ? (
+                                    <span className="inline-flex items-center space-x-1.5">
+                                      <Building2 className="h-3.5 w-3.5 text-slate-400 print:hidden" />
+                                      <span>{student.communityName || student.communityCenter}</span>
+                                    </span>
+                                  ) : (
+                                    <span className="text-slate-400 dark:text-slate-600 italic">Unassigned</span>
+                                  )}
+                                </td>
+                                <td className="px-6 py-4">
+                                  {student.studentCode ? (
+                                    <>
+                                      <AdminTooltip
+                                        label={isCodeCopied ? "Copied!" : "Click to copy Student Code"}
+                                        align="center"
+                                        position={tooltipPos}
+                                        className="print:hidden"
+                                      >
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            handleCopyToClipboard(student.studentCode, codeCopyKey, "Student Code")
+                                          }
+                                          className={`inline-flex items-center gap-1.5 font-mono font-bold px-2.5 py-1 rounded-lg tracking-wider border text-xs transition-colors cursor-pointer ${
+                                            isCodeCopied
+                                              ? "bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-700"
+                                              : "bg-brand-50 dark:bg-brand-900/30 text-brand-700 dark:text-brand-300 border-brand-100/50 dark:border-brand-800/50 hover:border-brand-300 dark:hover:border-brand-600"
+                                          }`}
+                                        >
+                                          <span>{isCodeCopied ? "Copied!" : student.studentCode}</span>
+                                          {isCodeCopied && <Check className="h-3 w-3 shrink-0" />}
+                                        </button>
+                                      </AdminTooltip>
+                                      <span className="hidden print:inline font-mono font-bold text-black">
+                                        {student.studentCode}
+                                      </span>
+                                    </>
+                                  ) : (
+                                    <span className="text-slate-400 font-mono">—</span>
+                                  )}
+                                </td>
+                                <td className="px-6 py-4">
+                                  {student.defaultPin ? (
+                                    <>
+                                      <div className="inline-flex items-center gap-1.5 print:hidden">
+                                        {isPinRevealed ? (
+                                          <AdminTooltip
+                                            label={isPinCopied ? "Copied!" : "Click to copy PIN"}
+                                            align="center"
+                                            position={tooltipPos}
+                                          >
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                handleCopyToClipboard(student.defaultPin, pinCopyKey, "PIN")
+                                              }
+                                              className={`inline-flex items-center gap-1 font-mono font-bold px-2.5 py-1 rounded-lg tracking-widest border text-xs transition-colors cursor-pointer ${
+                                                isPinCopied
+                                                  ? "bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-700 tracking-normal"
+                                                  : "bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400 border-amber-200/50 dark:border-amber-800/50 hover:border-amber-400"
+                                              }`}
+                                            >
+                                              <span>{isPinCopied ? "Copied!" : student.defaultPin}</span>
+                                              {isPinCopied && <Check className="h-3 w-3 shrink-0" />}
+                                            </button>
+                                          </AdminTooltip>
+                                        ) : (
+                                          <span className="font-mono font-bold bg-slate-100 dark:bg-slate-800/80 text-slate-400 dark:text-slate-500 px-2.5 py-1 rounded-lg tracking-widest border border-slate-200 dark:border-slate-700 text-xs select-none">
+                                            ••••
+                                          </span>
+                                        )}
+
+                                        {!showAllPins && (
+                                          <AdminTooltip
+                                            label={isPinRevealed ? "Hide PIN" : "Reveal PIN"}
+                                            align="center"
+                                            position={tooltipPos}
+                                          >
+                                            <button
+                                              type="button"
+                                              onClick={() => toggleRevealStudentPin(student.id)}
+                                              aria-label={isPinRevealed ? "Hide PIN" : "Reveal PIN"}
+                                              className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                                            >
+                                              {isPinRevealed ? (
+                                                <EyeOff className="h-3.5 w-3.5" />
+                                              ) : (
+                                                <Eye className="h-3.5 w-3.5" />
+                                              )}
+                                            </button>
+                                          </AdminTooltip>
+                                        )}
+                                      </div>
+                                      <span className="hidden print:inline font-mono font-bold text-black">
+                                        {student.defaultPin}
+                                      </span>
+                                    </>
+                                  ) : (
+                                    <span className="text-slate-400 font-mono">—</span>
+                                  )}
+                                </td>
+                                <td className="px-6 py-4 text-right print:hidden">
+                                  <div className="flex items-center justify-end space-x-1.5">
+                                    <AdminTooltip label="Edit Student Profile" align="right" position={tooltipPos}>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleOpenEditStudentModal(student)}
+                                        aria-label="Edit Student Profile"
+                                        className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:text-brand-600 dark:hover:text-brand-400 hover:border-brand-200 dark:hover:border-brand-800 transition-colors cursor-pointer"
+                                      >
+                                        <Pencil className="h-3.5 w-3.5" />
+                                      </button>
+                                    </AdminTooltip>
+
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenManageClassesModal(student)}
+                                      title="Manage Student Class Enrollments"
+                                      className={`inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg border transition-colors cursor-pointer ${
+                                        enrolledCount === 0
+                                          ? "border-amber-300 dark:border-amber-700/80 text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50"
+                                          : "border-brand-200 dark:border-brand-800 text-brand-600 dark:text-brand-400 bg-brand-50/50 dark:bg-brand-900/20 hover:bg-brand-100 dark:hover:bg-brand-900/40"
+                                      }`}
+                                    >
+                                      <BookOpen className="h-3.5 w-3.5" />
+                                      <span className="text-xs font-bold">Classes ({enrolledCount})</span>
+                                    </button>
+
+                                    <AdminTooltip label="Delete Student" align="right" position={tooltipPos}>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDeleteStudent(student.id, formatStudentName(student))}
+                                        aria-label="Delete Student"
+                                        className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-400 dark:text-slate-500 hover:text-red-500 dark:hover:text-red-400 hover:border-red-100 dark:hover:border-red-800/50 transition-colors cursor-pointer"
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" />
+                                      </button>
+                                    </AdminTooltip>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {displayedStudents.length > STUDENTS_PER_PAGE && (
+                      <div className="px-6 py-3.5 border-t border-slate-100 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-800/20 rounded-b-2xl flex flex-col sm:flex-row items-center justify-between gap-3 text-xs print:hidden">
+                        <span className="text-slate-500 dark:text-slate-400 font-medium">
+                          Showing{" "}
+                          <strong className="text-slate-800 dark:text-slate-200">
+                            {startIdx + 1}–{Math.min(endIdx, displayedStudents.length)}
+                          </strong>{" "}
+                          of{" "}
+                          <strong className="text-slate-800 dark:text-slate-200">
+                            {displayedStudents.length}
+                          </strong>{" "}
+                          students
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setStudentsPage((p) => Math.max(1, p - 1))}
+                            disabled={safePage <= 1}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                          >
+                            <ChevronLeft className="h-3.5 w-3.5" />
+                            <span>Previous</span>
+                          </button>
+                          <span className="px-2.5 font-bold text-slate-600 dark:text-slate-300">
+                            Page {safePage} of {totalPages}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setStudentsPage((p) => Math.min(totalPages, p + 1))}
+                            disabled={safePage >= totalPages}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                          >
+                            <span>Next</span>
+                            <ChevronRight className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </>
                 ) : (
                   <div className="py-16 text-center text-slate-400 dark:text-slate-500 text-sm transition-colors">
-                    No student accounts created yet. Click "Provision New Student" to get started.
+                    {students.length > 0
+                      ? "No students match your current search or filter."
+                      : 'No student accounts created yet. Click "Add Student" to get started.'}
                   </div>
                 )}
               </div>
@@ -4618,18 +5333,6 @@ export default function AdminDashboard() {
           students={students}
         />
       )}
-
-      {/* Subtle Admin Footer Quick-Check */}
-      <div className="pt-4 border-t border-slate-200/70 dark:border-slate-800/70 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 dark:text-slate-500 print:hidden">
-        <span>WSI Admin Console • {academicCalendar?.academicYear || "SY 2026-2027"}</span>
-        <button
-          type="button"
-          onClick={handleOpenStorageModal}
-          className="inline-flex items-center space-x-1.5 text-slate-400 hover:text-brand-600 dark:hover:text-brand-400 font-semibold transition-colors cursor-pointer"
-        >
-          <span>File Storage &amp; Cleanup</span>
-        </button>
-      </div>
 
 
 

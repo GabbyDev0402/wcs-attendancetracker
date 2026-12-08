@@ -55,12 +55,18 @@ export const formatFirstName = (rawName) => {
 export const formatStudentName = (student) => {
   if (!student) return "";
 
-  if (student.internationalName && student.nationalName) {
-    return `${formatDisplayName(student.internationalName)} (${formatDisplayName(student.nationalName)})`;
+  const intl = formatDisplayName(student.internationalName);
+  const nat = formatDisplayName(student.nationalName);
+  const base = formatDisplayName(student.name);
+
+  if (intl && nat && intl.toLowerCase() !== nat.toLowerCase()) {
+    return `${intl} (${nat})`;
+  }
+  if (intl && base && intl.toLowerCase() !== base.toLowerCase()) {
+    return `${intl} (${base})`;
   }
 
-  const raw = student.name || student.internationalName || student.nationalName;
-  return formatDisplayName(raw) || "Unknown Student";
+  return base || intl || nat || "Unknown Student";
 };
 
 /**
@@ -134,7 +140,9 @@ export const getStudentInitials = (student) => {
   }
   const display = formatStudentName(student);
   const withoutParens = display.replace(/\s*\([^)]*\)/g, " ").trim();
-  const words = withoutParens.split(/\s+/).filter(Boolean);
+  const words = withoutParens
+    .split(/\s+/)
+    .filter((token) => /[\p{L}\p{N}]/u.test(token));
   if (words.length >= 2) {
     return `${words[0].charAt(0)}${words[1].charAt(0)}`.toUpperCase();
   }

@@ -101,6 +101,7 @@ export const generateStudentAccount = async (name, internationalName, gradeLevel
     role: "student",
     studentCode: code,
     defaultPin: pin,
+    enrolledClasses: [],
     enrolledTeachers: [],
     enrollmentDate: new Date().toLocaleDateString("en-CA")
   };

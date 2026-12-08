@@ -5,6 +5,7 @@ import { collection, query, where, onSnapshot } from "firebase/firestore";
 import { useAuth } from "../context/AuthContext";
 import { formatDisplayName } from "../utils/helpers";
 import ActiveTermBadge from "./ActiveTermBadge";
+import AdminTooltip from "./AdminTooltip";
 import ProfileSettingsModal from "./ProfileSettingsModal";
 import {
   ArrowLeft,
@@ -16,6 +17,7 @@ import {
   Users,
   GraduationCap,
   ShieldAlert,
+  HardDrive,
   LogOut,
   Sun,
   Moon,
@@ -163,7 +165,16 @@ export default function AppShell({ children }) {
 
   const canEditProfile = user?.role === "teacher" || user?.role === "admin";
   const tabParam = searchParams.get("tab") || "";
-  const adminTab = tabParam || "teachers";
+  const adminTab = tabParam || "overview";
+
+  const handleOpenStorageFromSidebar = () => {
+    setIsMobileOpen(false);
+    if (location.pathname !== "/admin") {
+      navigate("/admin?openStorage=1");
+    } else {
+      window.dispatchEvent(new CustomEvent("wsi:open-storage-modal"));
+    }
+  };
 
   const handleNavbarTermClick =
     user?.role === "admin"
@@ -232,6 +243,13 @@ export default function AppShell({ children }) {
         ]
       : user?.role === "admin"
       ? [
+          {
+            key: "overview",
+            name: "Overview",
+            path: "/admin?tab=overview",
+            icon: LayoutDashboard,
+            isActive: pathname === "/admin" && adminTab === "overview"
+          },
           {
             key: "teachers",
             name: "Teachers",
@@ -407,6 +425,37 @@ export default function AppShell({ children }) {
             </Link>
           );
         })}
+
+        {user?.role === "admin" && (
+          <div className="mt-4 pt-4 border-t border-slate-200/80 dark:border-slate-800/80">
+            {!collapsedMode && (
+              <p className="px-3 mb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                System
+              </p>
+            )}
+            {collapsedMode ? (
+              <AdminTooltip label="File Storage & Cleanup" align="left" position="top" className="w-full">
+                <button
+                  type="button"
+                  onClick={handleOpenStorageFromSidebar}
+                  aria-label="File Storage & Cleanup"
+                  className="w-full group flex items-center justify-center px-2 py-2.5 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100 transition-all cursor-pointer"
+                >
+                  <HardDrive className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-500 group-hover:text-brand-600 dark:group-hover:text-brand-400 transition-colors" />
+                </button>
+              </AdminTooltip>
+            ) : (
+              <button
+                type="button"
+                onClick={handleOpenStorageFromSidebar}
+                className="w-full group flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100 transition-all cursor-pointer text-left"
+              >
+                <HardDrive className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-500 group-hover:text-brand-600 dark:group-hover:text-brand-400 transition-colors" />
+                <span className="truncate">File Storage &amp; Cleanup</span>
+              </button>
+            )}
+          </div>
+        )}
       </nav>
 
       {/* Bottom Pinned Profile Card + Sign Out */}
