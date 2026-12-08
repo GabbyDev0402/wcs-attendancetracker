@@ -211,6 +211,24 @@ export const getCompactDayPills = (daysOfWeek = []) => {
     .filter(Boolean);
 };
 
+const KNOWN_COMMUNITY_ACRONYMS = new Set(["LIS", "WSI", "ESL"]);
+
+/**
+ * Format community center names in Title Case while preserving known acronyms (LIS, WSI, ESL).
+ */
+export const formatCommunityCenter = (raw) => {
+  if (!raw || typeof raw !== "string") return "";
+  return raw
+    .trim()
+    .split(/\s+/)
+    .map((word) => {
+      const upper = word.toUpperCase();
+      if (KNOWN_COMMUNITY_ACRONYMS.has(upper)) return upper;
+      return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+    })
+    .join(" ");
+};
+
 /**
  * Convert 24-hour time string ("09:00", "14:30") to 12-hour AM/PM format ("09:00 AM", "02:30 PM")
  */
