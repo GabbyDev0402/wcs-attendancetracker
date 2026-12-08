@@ -36,6 +36,7 @@ export default function SmartMediaPicker({
   allowCamera = true,
   allowImageSearch = true,
   allowPasteUrl = false,
+  showLabels = false,
   helperText = "",
   onFilesSelected,
   onImageUrlSelected
@@ -254,25 +255,29 @@ export default function SmartMediaPicker({
 
   const renderIconActionRow = ({ sizeClass = "h-8 w-8", isDropzone = false } = {}) => {
     const UploadIcon = isDropzone ? UploadCloud : ImagePlus;
+    const usePillLabels = Boolean(showLabels && isDropzone);
     return (
-      <div className="inline-flex items-center gap-1 flex-wrap">
+      <div className="inline-flex items-center gap-1.5 flex-wrap">
         <button
           type="button"
           disabled={isDisabled}
           onClick={() => fileInputRef.current?.click()}
           title={uploadTooltip}
           aria-label={uploadTooltip}
-          className={`inline-flex items-center justify-center gap-1 rounded-lg border transition-colors cursor-pointer disabled:opacity-50 ${
-            isDropzone
+          className={`inline-flex items-center justify-center gap-1.5 rounded-lg border transition-colors cursor-pointer disabled:opacity-50 ${
+            usePillLabels
+              ? "h-8 px-2.5 text-xs font-semibold bg-brand-600 hover:bg-brand-700 border-brand-600 text-white shadow-2xs"
+              : isDropzone
               ? "h-9 px-2.5 bg-brand-600 hover:bg-brand-700 border-brand-600 text-white shadow-2xs"
               : `${sizeClass} border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-brand-400 text-slate-600 dark:text-slate-300 hover:text-brand-600 dark:hover:text-brand-400`
           } ${countLabel && !isDropzone ? "w-auto px-2" : ""}`}
         >
           {isBusy || isImportingUrl ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
           ) : (
-            <UploadIcon className="h-3.5 w-3.5" />
+            <UploadIcon className="h-3.5 w-3.5 shrink-0" />
           )}
+          {usePillLabels && <span>Upload</span>}
           {countLabel && !isDropzone && (
             <span className="text-[10.5px] font-bold leading-none">{countLabel}</span>
           )}
@@ -285,11 +290,16 @@ export default function SmartMediaPicker({
             onClick={() => cameraInputRef.current?.click()}
             title="Take photo"
             aria-label="Take photo"
-            className={`inline-flex items-center justify-center ${
-              isDropzone ? "h-9 w-9" : sizeClass
-            } rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-emerald-400 text-emerald-600 dark:text-emerald-400 transition-colors cursor-pointer disabled:opacity-50`}
+            className={`inline-flex items-center justify-center gap-1.5 ${
+              usePillLabels
+                ? "md:hidden h-8 px-2.5 text-xs font-semibold"
+                : isDropzone
+                ? "h-9 w-9"
+                : sizeClass
+            } rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-emerald-400 text-emerald-700 dark:text-emerald-400 transition-colors cursor-pointer disabled:opacity-50`}
           >
-            <Camera className="h-3.5 w-3.5" />
+            <Camera className="h-3.5 w-3.5 shrink-0" />
+            {usePillLabels && <span>Camera</span>}
           </button>
         )}
 
@@ -300,9 +310,12 @@ export default function SmartMediaPicker({
             onClick={handleQuickPasteClick}
             title="Paste image (Ctrl+V)"
             aria-label="Paste image (Ctrl+V)"
-            className="inline-flex items-center justify-center h-9 w-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-amber-400 text-amber-600 dark:text-amber-400 transition-colors cursor-pointer disabled:opacity-50"
+            className={`inline-flex items-center justify-center gap-1.5 ${
+              usePillLabels ? "h-8 px-2.5 text-xs font-semibold" : "h-9 w-9"
+            } rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-amber-400 text-amber-700 dark:text-amber-400 transition-colors cursor-pointer disabled:opacity-50`}
           >
-            <ClipboardPaste className="h-3.5 w-3.5" />
+            <ClipboardPaste className="h-3.5 w-3.5 shrink-0" />
+            {usePillLabels && <span>Paste</span>}
           </button>
         )}
 
@@ -313,11 +326,16 @@ export default function SmartMediaPicker({
             onClick={() => setIsSearchOpen(true)}
             title="Search free images"
             aria-label="Search free images"
-            className={`inline-flex items-center justify-center ${
-              isDropzone ? "h-9 w-9" : sizeClass
-            } rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-teal-400 text-teal-600 dark:text-teal-400 transition-colors cursor-pointer disabled:opacity-50`}
+            className={`inline-flex items-center justify-center gap-1.5 ${
+              usePillLabels
+                ? "h-8 px-2.5 text-xs font-semibold"
+                : isDropzone
+                ? "h-9 w-9"
+                : sizeClass
+            } rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-teal-400 text-teal-700 dark:text-teal-400 transition-colors cursor-pointer disabled:opacity-50`}
           >
-            <Search className="h-3.5 w-3.5" />
+            <Search className="h-3.5 w-3.5 shrink-0" />
+            {usePillLabels && <span>Search</span>}
           </button>
         )}
 
@@ -328,15 +346,20 @@ export default function SmartMediaPicker({
             onClick={() => setIsUrlInputOpen((prev) => !prev)}
             title="Paste image link"
             aria-label="Paste image link"
-            className={`inline-flex items-center justify-center ${
-              isDropzone ? "h-9 w-9" : sizeClass
+            className={`inline-flex items-center justify-center gap-1.5 ${
+              usePillLabels
+                ? "h-8 px-2.5 text-xs font-semibold"
+                : isDropzone
+                ? "h-9 w-9"
+                : sizeClass
             } rounded-lg border transition-colors cursor-pointer disabled:opacity-50 ${
               isUrlInputOpen
-                ? "border-brand-500 bg-brand-50 dark:bg-brand-950/50 text-brand-600 dark:text-brand-300"
-                : "border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-indigo-400 text-indigo-600 dark:text-indigo-400"
+                ? "border-brand-500 bg-brand-50 dark:bg-brand-950/50 text-brand-700 dark:text-brand-300"
+                : "border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-indigo-400 text-indigo-700 dark:text-indigo-400"
             }`}
           >
-            <Link2 className="h-3.5 w-3.5" />
+            <Link2 className="h-3.5 w-3.5 shrink-0" />
+            {usePillLabels && <span>Link</span>}
           </button>
         )}
       </div>

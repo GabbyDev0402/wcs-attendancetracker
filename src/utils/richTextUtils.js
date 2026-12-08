@@ -184,6 +184,9 @@ export function sanitizeRichHtml(input = "") {
   // Ensure external links open safely in a new tab
   html = html.replace(/<a\b(?![^>]*\btarget\s*=)([^>]*)>/gi, '<a target="_blank" rel="noopener noreferrer"$1>');
 
+  // Normalize non-breaking spaces so paragraphs wrap cleanly at word boundaries instead of mid-word
+  html = html.replace(/&nbsp;|\u00a0/gi, " ");
+
   return html;
 }
 
@@ -208,6 +211,7 @@ export function richTextToPlainPreview(input = "", maxLength = 140) {
     .replace(/<\/\s*(p|div|li|blockquote|h[1-6])\s*>/gi, " ")
     .replace(/<[^>]*>/g, "")
     .replace(/&nbsp;/gi, " ")
+    .replace(/&bull;/gi, "•")
     .replace(/&amp;/gi, "&")
     .replace(/&lt;/gi, "<")
     .replace(/&gt;/gi, ">")

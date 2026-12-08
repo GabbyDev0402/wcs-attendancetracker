@@ -133,7 +133,7 @@ export function computeTeacherAttendanceMetrics({
 
     if (totalClasses > 0 && rate < 85) {
       isAtRisk = true;
-      if (rate < 70 || rate === 0) {
+      if (rate < 75 || rate === 0) {
         reasonText = `${rate}% - Critical`;
         badgeType = "critical";
       } else {
@@ -177,4 +177,120 @@ export function computeTeacherAttendanceMetrics({
     totalRecords: totalRosterSize,
     atRiskStudents
   };
+}
+
+/**
+ * Parse a 24-hour time string ("HH:MM") into minutes since midnight (0..1439).
+ * Returns null for invalid or missing input.
+ */
+export function parseTimeToMinutes(time24) {
+  if (typeof time24 !== "string") return null;
+  const match = time24.trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!match) return null;
+  const hours = parseInt(match[1], 10);
+  const minutes = parseInt(match[2], 10);
+  if (Number.isNaN(hours) || Number.isNaN(minutes)) return null;
+  if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) return null;
+  return hours * 60 + minutes;
+}
+
+/**
+ * Return current minutes since midnight in Asia/Manila time.
+ */
+export function getManilaNowMinutes(now = new Date()) {
+  try {
+    const formatted = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Asia/Manila",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false
+    }).format(now);
+    const parsed = parseTimeToMinutes(formatted);
+    if (parsed !== null) return parsed;
+  } catch {
+    // Fallback below
+  }
+  return now.getHours() * 60 + now.getMinutes();
+}
+
+/**
+ * Classify Today's Timetable classes so at most ONE unlogged class is highlighted
+ * ("live" or "next"), completed classes are toned down ("completed"), and
+ * remaining unlogged classes get medium emphasis ("upcoming").
+ */
+export function classifyTodaysTimetable(
+  classes = [],
+  loggedIds = new Set(),
+  nowMinutes = getManilaNowMinutes()
+) {
+  const loggedSet =
+    loggedIds instanceof Set
+      ? loggedIds
+      : new Set(Array.isArray(loggedIds) ? loggedIds : []);
+
+  const result = {};
+  const unloggedEntries = [];
+
+  (Array.isArray(classes) ? classes : []).forEach((cls) => {
+    if (!cls || !cls.id) return;
+    if (loggedSet.has(cls.id)) {
+      result[cls.id] = {
+        status: "completed",
+        isHighlighted: false,
+        isOverdue: false
+      };
+      return;
+    }
+
+    const startMin = parseTimeToMinutes(cls.startTime);
+    const endMin = parseTimeToMinutes(cls.endTime);
+    unloggedEntries.push({ id: cls.id, startMin, endMin });
+  });
+
+  if (unloggedEntries.length === 0) return result;
+
+  // Priority 1: First unlogged class currently live
+  let highlightedIndex = unloggedEntries.findIndex(
+    (entry) =>
+      entry.startMin !== null &&
+      entry.endMin !== null &&
+      nowMinutes >= entry.startMin &&
+      nowMinutes <= entry.endMin
+  );
+  let highlightedMode = "live";
+
+  // Priority 2: Otherwise, first upcoming unlogged class
+  if (highlightedIndex === -1) {
+    highlightedIndex = unloggedEntries.findIndex(
+      (entry) => entry.startMin !== null && entry.startMin > nowMinutes
+    );
+    highlightedMode = "next";
+  }
+
+  // Priority 3: Otherwise, all unlogged classes started/ended; pick first unlogged
+  let fallbackOverdue = false;
+  if (highlightedIndex === -1) {
+    highlightedIndex = 0;
+    highlightedMode = "next";
+    fallbackOverdue = true;
+  }
+
+  unloggedEntries.forEach((entry, idx) => {
+    const pastEnd = entry.endMin !== null && nowMinutes > entry.endMin;
+    if (idx === highlightedIndex) {
+      result[entry.id] = {
+        status: highlightedMode,
+        isHighlighted: true,
+        isOverdue: highlightedMode === "live" ? false : fallbackOverdue || pastEnd
+      };
+    } else {
+      result[entry.id] = {
+        status: "upcoming",
+        isHighlighted: false,
+        isOverdue: Boolean(pastEnd)
+      };
+    }
+  });
+
+  return result;
 }

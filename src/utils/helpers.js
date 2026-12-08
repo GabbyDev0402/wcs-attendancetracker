@@ -1,15 +1,206 @@
+const ROMAN_NUMERAL_REGEX = /^(II|III|IV|VI|VII|VIII|IX|XI|XII)$/;
+
+const titleCaseAsciiToken = (token) => {
+  if (!token) return "";
+  if (ROMAN_NUMERAL_REGEX.test(token)) return token;
+  const hasUpper = /[A-Z]/.test(token);
+  const hasLower = /[a-z]/.test(token);
+  if (!hasUpper && !hasLower) return token;
+  // Preserve intentional mixed-case words like McDonald or DeLaCruz
+  if (hasUpper && hasLower) return token;
+  // Title-case sub-parts separated by apostrophes (e.g., O'BRIEN -> O'Brien)
+  return token
+    .split(/(')/)
+    .map((part) => {
+      if (part === "'" || !/[A-Za-z]/.test(part)) return part;
+      return part.charAt(0).toUpperCase() + part.slice(1).toLowerCase();
+    })
+    .join("");
+};
+
+/**
+ * Convert ALL-CAPS or all-lowercase names into clean Title Case while preserving
+ * intentional mixed-case words (e.g., McDonald), Roman numerals, and non-Latin text.
+ */
+export const formatDisplayName = (rawName) => {
+  if (rawName === null || rawName === undefined) return "";
+  if (typeof rawName !== "string" && typeof rawName !== "number") return "";
+  const normalized = String(rawName).trim().replace(/\s+/g, " ");
+  if (!normalized) return "";
+
+  return normalized
+    .split(/([()\-\/\s]+)/)
+    .map((segment) => {
+      if (!segment || /^[()\-\/\s]+$/.test(segment)) return segment;
+      return titleCaseAsciiToken(segment);
+    })
+    .join("");
+};
+
+/**
+ * Extract and Title-Case a person's first name for warm greetings (e.g., "GABRIEL CARATIHAN" -> "Gabriel").
+ */
+export const formatFirstName = (rawName) => {
+  const formatted = formatDisplayName(rawName);
+  if (!formatted) return "";
+  const withoutParens = formatted.replace(/\s*\([^)]*\)/g, " ").trim().replace(/\s+/g, " ");
+  const source = withoutParens || formatted;
+  return source.split(" ")[0] || "";
+};
+
 /**
  * Format a student's name nicely support ESL translations.
  * Format: International Name (National Name)
  */
 export const formatStudentName = (student) => {
   if (!student) return "";
-  
+
   if (student.internationalName && student.nationalName) {
-    return `${student.internationalName.trim()} (${student.nationalName.trim()})`;
+    return `${formatDisplayName(student.internationalName)} (${formatDisplayName(student.nationalName)})`;
   }
-  
-  return student.name || student.internationalName || student.nationalName || "Unknown Student";
+
+  const raw = student.name || student.internationalName || student.nationalName;
+  return formatDisplayName(raw) || "Unknown Student";
+};
+
+/**
+ * Format a YYYY-MM-DD date string into friendly human-readable copy without timezone shift.
+ * Examples: "Dec 8, 2026" or (withWeekday: true) "Mon, Dec 7, 2026".
+ */
+export const formatFriendlyDate = (ymdStr, { withWeekday = false } = {}) => {
+  if (ymdStr === null || ymdStr === undefined) return "";
+  const raw = String(ymdStr).trim();
+  if (!raw) return "";
+  const match = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return raw;
+  const year = parseInt(match[1], 10);
+  const month = parseInt(match[2], 10);
+  const day = parseInt(match[3], 10);
+  const utc = new Date(Date.UTC(year, month - 1, day));
+  if (Number.isNaN(utc.getTime())) return raw;
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: "UTC",
+    ...(withWeekday ? { weekday: "short" } : {}),
+    month: "short",
+    day: "numeric",
+    year: "numeric"
+  }).format(utc);
+};
+
+/**
+ * Extract compact date tile parts ({ month: "DEC", day: "07", weekday: "Mon" }) from YYYY-MM-DD.
+ * Returns null for invalid or empty dates.
+ */
+export const getDateTileParts = (ymdStr) => {
+  if (typeof ymdStr !== "string") return null;
+  const match = ymdStr.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return null;
+  const year = parseInt(match[1], 10);
+  const month = parseInt(match[2], 10);
+  const day = parseInt(match[3], 10);
+  const utc = new Date(Date.UTC(year, month - 1, day));
+  if (
+    Number.isNaN(utc.getTime()) ||
+    utc.getUTCFullYear() !== year ||
+    utc.getUTCMonth() !== month - 1 ||
+    utc.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  const monthLabel = new Intl.DateTimeFormat("en-US", {
+    timeZone: "UTC",
+    month: "short"
+  })
+    .format(utc)
+    .toUpperCase();
+  const weekdayLabel = new Intl.DateTimeFormat("en-US", {
+    timeZone: "UTC",
+    weekday: "short"
+  }).format(utc);
+  return {
+    month: monthLabel,
+    day: String(day).padStart(2, "0"),
+    weekday: weekdayLabel
+  };
+};
+
+/**
+ * Derive clean 2-letter avatar initials strictly from formatStudentName(student).
+ * Strips parenthetical national names so "Choi Wonwoo" -> "CW", "Son Yejun (손예준)" -> "SY".
+ */
+export const getStudentInitials = (student) => {
+  if (!student || (!student.name && !student.internationalName && !student.nationalName)) {
+    return "ST";
+  }
+  const display = formatStudentName(student);
+  const withoutParens = display.replace(/\s*\([^)]*\)/g, " ").trim();
+  const words = withoutParens.split(/\s+/).filter(Boolean);
+  if (words.length >= 2) {
+    return `${words[0].charAt(0)}${words[1].charAt(0)}`.toUpperCase();
+  }
+  if (words.length === 1) {
+    return words[0].substring(0, 2).toUpperCase();
+  }
+  return "ST";
+};
+
+/**
+ * Shift a YYYY-MM-DD date string by `deltaDays` using UTC date math (zero timezone drift).
+ */
+export const shiftYmdDate = (ymdStr, deltaDays = 0) => {
+  if (typeof ymdStr !== "string") return "";
+  const match = ymdStr.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return "";
+  const year = parseInt(match[1], 10);
+  const month = parseInt(match[2], 10);
+  const day = parseInt(match[3], 10);
+  const utc = new Date(Date.UTC(year, month - 1, day + Number(deltaDays || 0)));
+  if (Number.isNaN(utc.getTime())) return "";
+  const y = utc.getUTCFullYear();
+  const m = String(utc.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(utc.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+};
+
+const COMPACT_DAY_PILL_MAP = {
+  monday: "M",
+  mon: "M",
+  m: "M",
+  tuesday: "T",
+  tue: "T",
+  tues: "T",
+  t: "T",
+  wednesday: "W",
+  wed: "W",
+  w: "W",
+  thursday: "Th",
+  thu: "Th",
+  thur: "Th",
+  thurs: "Th",
+  th: "Th",
+  friday: "F",
+  fri: "F",
+  f: "F",
+  saturday: "Sa",
+  sat: "Sa",
+  sa: "Sa",
+  sunday: "Su",
+  sun: "Su",
+  su: "Su"
+};
+
+/**
+ * Convert an array of schedule weekdays into crisp mini pill labels (e.g. ["M", "T", "W", "Th"]).
+ */
+export const getCompactDayPills = (daysOfWeek = []) => {
+  if (!Array.isArray(daysOfWeek) || daysOfWeek.length === 0) return [];
+  return daysOfWeek
+    .map((day) => {
+      const key = String(day || "").trim().toLowerCase();
+      if (!key) return "";
+      return COMPACT_DAY_PILL_MAP[key] || String(day).trim().substring(0, 2);
+    })
+    .filter(Boolean);
 };
 
 /**

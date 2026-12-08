@@ -1,6 +1,7 @@
 import React, { useState, useRef } from "react";
 import { Link, NavLink, useNavigate, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
+import { formatDisplayName } from "../utils/helpers";
 import ActiveTermBadge from "./ActiveTermBadge";
 import ProfileSettingsModal from "./ProfileSettingsModal";
 import { Menu, X, CalendarCheck, BarChart3, ClipboardCheck, LogOut, Users, BookOpen, Sun, Moon, ChevronLeft, ChevronRight, FileSpreadsheet, Camera } from "lucide-react";
@@ -69,7 +70,7 @@ export default function Navbar() {
 
   return (
     <>
-    <nav className="sticky top-0 z-50 w-full border-b border-slate-100 dark:border-slate-800 bg-white/80 dark:bg-slate-950/80 backdrop-blur-md transition-colors duration-200 print:hidden">
+    <nav className="sticky top-0 z-50 w-full border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-950/85 backdrop-blur-md transition-colors duration-200 print:hidden">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <div className="flex h-16 justify-between items-center gap-2">
           {/* Logo and Brand */}
@@ -78,7 +79,7 @@ export default function Navbar() {
               <img 
                 src="/logo.png" 
                 alt="Washington School International Logo" 
-                className="h-9 w-9 object-contain rounded-lg border border-slate-100 dark:border-slate-800 transition-all group-hover:scale-105 shrink-0 bg-white"
+                className="h-9 w-9 object-contain rounded-lg border border-slate-200 dark:border-slate-800 transition-all group-hover:scale-105 shrink-0 bg-white"
               />
               <span className="font-heading text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap transition-colors flex items-center space-x-1.5">
                 <span>WSI</span>
@@ -143,20 +144,25 @@ export default function Navbar() {
             {user ? (
               <div className="flex items-center space-x-2 lg:space-x-3">
                 <ActiveTermBadge variant="navbar" onClick={handleNavbarTermClick} />
-                <button
-                  onClick={toggleTheme}
-                  className="p-1.5 rounded-full text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                  aria-label="Toggle Dark Mode"
-                >
-                  {theme === "light" ? <Moon className="h-4 w-4 lg:h-5 lg:w-5" /> : <Sun className="h-4 w-4 lg:h-5 lg:w-5" />}
-                </button>
+                <div className="relative group">
+                  <button
+                    onClick={toggleTheme}
+                    className="p-1.5 rounded-full text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                    aria-label={theme === "light" ? "Switch to Dark Mode" : "Switch to Light Mode"}
+                  >
+                    {theme === "light" ? <Moon className="h-4 w-4 lg:h-5 lg:w-5" /> : <Sun className="h-4 w-4 lg:h-5 lg:w-5" />}
+                  </button>
+                  <span className="pointer-events-none opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150 absolute right-0 top-full mt-2 px-2.5 py-1 rounded-lg bg-slate-900 dark:bg-slate-800 text-white text-[11px] font-medium border border-slate-700/80 shadow-lg whitespace-nowrap z-50">
+                    {theme === "light" ? "Switch to Dark Mode" : "Switch to Light Mode"}
+                  </span>
+                </div>
 
                 {canEditProfile ? (
                   <button
                     type="button"
                     onClick={() => setIsProfileModalOpen(true)}
                     title="Update Profile Photo & Settings"
-                    className="group flex items-center space-x-2 lg:space-x-2.5 border-r border-slate-100 dark:border-slate-800 pr-2 lg:pr-3 rounded-xl py-1 px-1.5 hover:bg-slate-100/80 dark:hover:bg-slate-800/70 transition-colors cursor-pointer"
+                    className="group flex items-center space-x-2 lg:space-x-2.5 border-r border-slate-200 dark:border-slate-800 pr-2 lg:pr-3 rounded-xl py-1 px-1.5 hover:bg-slate-100/80 dark:hover:bg-slate-800/70 transition-colors cursor-pointer"
                   >
                     <div className="relative shrink-0">
                       <img
@@ -170,15 +176,15 @@ export default function Navbar() {
                     </div>
                     <div className="hidden xl:flex flex-col text-left">
                       <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 leading-none whitespace-nowrap transition-colors group-hover:text-brand-600 dark:group-hover:text-brand-400">
-                        {user.name}
+                        {formatDisplayName(user.name)}
                       </span>
-                      <span className="text-[10px] font-medium text-slate-400 dark:text-slate-500 capitalize whitespace-nowrap mt-0.5">
+                      <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400 capitalize whitespace-nowrap mt-0.5">
                         {user.role} • Edit Profile
                       </span>
                     </div>
                   </button>
                 ) : (
-                  <div className="flex items-center space-x-2 lg:space-x-2.5 border-r border-slate-100 dark:border-slate-800 pr-2 lg:pr-3">
+                  <div className="flex items-center space-x-2 lg:space-x-2.5 border-r border-slate-200 dark:border-slate-800 pr-2 lg:pr-3">
                     <img
                       src={user.photoURL || user.avatar}
                       alt={user.name}
@@ -186,9 +192,9 @@ export default function Navbar() {
                     />
                     <div className="hidden xl:flex flex-col text-left">
                       <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 leading-none whitespace-nowrap transition-colors">
-                        {user.name}
+                        {formatDisplayName(user.name)}
                       </span>
-                      <span className="text-[10px] font-medium text-slate-400 dark:text-slate-500 capitalize whitespace-nowrap mt-0.5">
+                      <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400 capitalize whitespace-nowrap mt-0.5">
                         {user.role} Account
                       </span>
                     </div>
@@ -279,7 +285,7 @@ export default function Navbar() {
                     />
                     <div className="flex flex-col text-left">
                       <span className="text-sm font-semibold text-slate-800 dark:text-slate-200">
-                        {user.name}
+                        {formatDisplayName(user.name)}
                       </span>
                       <span className="text-xs font-medium text-brand-600 dark:text-brand-400 capitalize">
                         Edit Profile &amp; Photo
@@ -295,9 +301,9 @@ export default function Navbar() {
                     />
                     <div className="flex flex-col text-left">
                       <span className="text-sm font-semibold text-slate-800 dark:text-slate-200">
-                        {user.name}
+                        {formatDisplayName(user.name)}
                       </span>
-                      <span className="text-xs font-medium text-slate-400 dark:text-slate-500 capitalize">
+                      <span className="text-xs font-medium text-slate-500 dark:text-slate-400 capitalize">
                         {user.role}
                       </span>
                     </div>

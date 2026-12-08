@@ -21,9 +21,14 @@ import {
   Archive,
   Trash2,
   Loader2,
-  MessageSquare
+  MessageSquare,
+  Image as ImageIcon
 } from "lucide-react";
 import { computeTaskPages } from "../utils/helpers";
+import {
+  isNonGradedBlock,
+  getImageBlockSizeClasses
+} from "../utils/taskStudioUtils";
 import { toast } from "../context/FeedbackContext";
 import {
   DEFAULT_ACADEMIC_CALENDAR,
@@ -88,7 +93,7 @@ export default function TaskStudentView({
 
   // Calculate global question numbers
   const nonLayoutQuestions = useMemo(() => {
-    return questions.filter(q => q && !["section", "info"].includes(q.type));
+    return questions.filter(q => q && !isNonGradedBlock(q));
   }, [questions]);
 
   const totalQuestionsCount = nonLayoutQuestions.length;
@@ -137,7 +142,7 @@ export default function TaskStudentView({
   const validateCurrentPage = () => {
     const items = currentPage.items || [];
     for (const q of items) {
-      if (["section", "info"].includes(q.type)) continue;
+      if (isNonGradedBlock(q)) continue;
       if (q.required) {
         const ans = studentAnswers[q.id];
         let isMissing = false;
@@ -202,7 +207,7 @@ export default function TaskStudentView({
       let objScore = 0;
       let totalPoints = 0;
       questions.forEach((q) => {
-        if (["section", "info"].includes(q.type)) return;
+        if (isNonGradedBlock(q)) return;
         const pts = Number(q.points) || 1;
         totalPoints += pts;
         if (q.type === "multipleChoice") {
@@ -233,7 +238,7 @@ export default function TaskStudentView({
   };
 
   const calculatedTotalPoints = questions.reduce((sum, q) => {
-    if (["section", "info"].includes(q.type)) return sum;
+    if (isNonGradedBlock(q)) return sum;
     return sum + (Number(q.points) || 1);
   }, 0);
 
@@ -440,6 +445,45 @@ export default function TaskStudentView({
                       <div className="prose prose-slate dark:prose-invert max-w-none w-full min-w-0 whitespace-normal break-normal text-slate-800 dark:text-slate-100 font-medium leading-relaxed">
                         {q.content}
                       </div>
+                    )}
+                  </div>
+                );
+              }
+
+              if (q.type === "image") {
+                const { containerClass, imgClass } = getImageBlockSizeClasses(q.imageSize);
+                return (
+                  <div
+                    key={q.id || idx}
+                    className="w-full min-w-0 overflow-hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 shadow-xs space-y-3"
+                  >
+                    {q.imageUrl ? (
+                      <div className={`${containerClass} flex justify-center`}>
+                        <button
+                          type="button"
+                          onClick={() => setZoomedImageUrl(q.imageUrl)}
+                          className="group relative block max-w-full rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 cursor-zoom-in"
+                        >
+                          <img
+                            src={q.imageUrl}
+                            alt={q.caption || q.imageName || "Diagram"}
+                            className={`${imgClass} rounded-2xl mx-auto`}
+                          />
+                          <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-lg bg-slate-900/75 text-white text-[10px] font-bold opacity-0 group-hover:opacity-100 transition-opacity">
+                            Click to Zoom
+                          </span>
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="py-10 text-center rounded-2xl border border-dashed border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800/30 space-y-1.5">
+                        <ImageIcon className="h-7 w-7 text-slate-300 dark:text-slate-600 mx-auto" />
+                        <p className="text-xs font-medium text-slate-400">No image uploaded yet.</p>
+                      </div>
+                    )}
+                    {q.caption && (
+                      <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 text-center leading-relaxed whitespace-pre-line">
+                        {q.caption}
+                      </p>
                     )}
                   </div>
                 );

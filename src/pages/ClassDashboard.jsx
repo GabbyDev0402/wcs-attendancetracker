@@ -33,9 +33,19 @@ import {
 import { cachedQuery, invalidateCache } from "../utils/firestoreCache";
 import { useAuth } from "../context/AuthContext";
 import { toast, confirmDialog } from "../context/FeedbackContext";
-import { formatStudentName, formatTime12Hour } from "../utils/helpers";
+import {
+  formatStudentName,
+  formatDisplayName,
+  formatFriendlyDate,
+  getDateTileParts,
+  formatTime12Hour,
+  getStudentInitials,
+  shiftYmdDate,
+  getCompactDayPills
+} from "../utils/helpers";
 import {
   ArrowLeft,
+  ArrowRight,
   Users,
   ClipboardCheck,
   BookOpen,
@@ -53,6 +63,7 @@ import {
   Building2,
   Pencil,
   FileText,
+  FileCheck,
   Trash2,
   Plus,
   ListChecks,
@@ -71,11 +82,15 @@ import {
   Eye,
   Copy,
   GripHorizontal,
+  ChevronLeft,
+  ChevronRight,
   ChevronDown,
   ChevronUp,
   RotateCcw,
   RefreshCw,
+  MoreVertical,
   ImagePlus,
+  Image as ImageIcon,
   Archive,
   Loader2,
   MessageSquare,
@@ -159,6 +174,15 @@ import {
   resolveExamTermLabel
 } from "../utils/academicCalendar";
 import { loadAcademicCalendar } from "../utils/academicCalendarService";
+import {
+  isNonGradedBlock,
+  getGradedQuestions,
+  calculateTaskQuizPoints,
+  IMAGE_BLOCK_SIZE_OPTIONS,
+  getImageBlockSizeClasses,
+  formatTaskModeLabel,
+  buildUnifiedAssignmentRows
+} from "../utils/taskStudioUtils";
 
 const CURRENT_ACADEMIC_YEAR = "SY 2026-2027";
 
@@ -200,7 +224,8 @@ const questionTypeLabels = {
   essay: { label: "Essay", color: "indigo" },
   fileUpload: { label: "File / Link Upload", color: "emerald" },
   section: { label: "Section Header", color: "slate" },
-  info: { label: "Text Block", color: "slate" }
+  info: { label: "Text Block", color: "slate" },
+  image: { label: "Image / Diagram", color: "sky" }
 };
 
 const STANDARD_PILLARS = [
@@ -368,6 +393,9 @@ export default function ClassDashboard() {
     fetchedTabsRef.current = {};
     setHasLoadedGradedVocab(false);
     setRawGradedVocabSubmissions([]);
+    setVocabSubmissionsTab("pending");
+    setEditingHistoryVocabKey(null);
+    setHistoryVocabInput("");
   }, [classId]);
 
   // Tab State: 'attendance' | 'vocabularies' | 'exams' | 'lesson-plans' | 'tasks' | 'record' | 'roster'
@@ -563,6 +591,9 @@ export default function ClassDashboard() {
   const [isSavingAttendance, setIsSavingAttendance] = useState(false);
   const [existingSessionId, setExistingSessionId] = useState(null);
   const [attendanceSuccessToast, setAttendanceSuccessToast] = useState(false);
+  const [isLessonLogExpanded, setIsLessonLogExpanded] = useState(true);
+  const [isRollCallMenuOpen, setIsRollCallMenuOpen] = useState(false);
+  const rollCallMenuRef = useRef(null);
 
   // Vocabularies State (Tab 2)
   const [vocabularies, setVocabularies] = useState([]);
@@ -606,11 +637,16 @@ export default function ClassDashboard() {
     setTeacherVocabTemplates(resolveTeacherVocabTemplates(user?.vocabCommentTemplates));
   }, [user?.vocabCommentTemplates]);
 
-  // Graded Vocab Submissions Archive State (Tab 2 Middle Section)
+  // Graded Vocab Submissions Archive State (Tab 2)
   const [rawGradedVocabSubmissions, setRawGradedVocabSubmissions] = useState([]);
   const [gradedVocabDateFilter, setGradedVocabDateFilter] = useState(todayStr);
   const [isGradedVocabLoading, setIsGradedVocabLoading] = useState(false);
   const [hasLoadedGradedVocab, setHasLoadedGradedVocab] = useState(false);
+  const [vocabSubmissionsTab, setVocabSubmissionsTab] = useState("pending"); // "pending" | "graded"
+  const [visibleHistoryCount, setVisibleHistoryCount] = useState(12);
+  const [editingHistoryVocabKey, setEditingHistoryVocabKey] = useState(null);
+  const [historyVocabInput, setHistoryVocabInput] = useState("");
+  const [savingHistoryVocabKey, setSavingHistoryVocabKey] = useState(null);
 
   // Exams State (Tab 3) - Exam Scope Architecture
   const [exams, setExams] = useState([]);
@@ -727,8 +763,13 @@ export default function ClassDashboard() {
   // Task Submissions & Grading State
   const [taskSubmissions, setTaskSubmissions] = useState([]);
   const [isTaskSubmissionsLoading, setIsTaskSubmissionsLoading] = useState(false);
-  const [tasksArchiveQuarter, setTasksArchiveQuarter] = useState(() => getActiveTermLabel(DEFAULT_ACADEMIC_CALENDAR, todayStr));
   const [expandedTaskArchiveIds, setExpandedTaskArchiveIds] = useState({});
+  const [assignmentsSubTab, setAssignmentsSubTab] = useState("assignments");
+  const [assignmentsCategoryFilter, setAssignmentsCategoryFilter] = useState("all");
+  const [isAssignmentsOverflowOpen, setIsAssignmentsOverflowOpen] = useState(false);
+  const assignmentsOverflowRef = useRef(null);
+  const [taskBuilderStep, setTaskBuilderStep] = useState("details");
+  const [showManualOptionalFields, setShowManualOptionalFields] = useState(false);
   const [isGradingExternalTaskModalOpen, setIsGradingExternalTaskModalOpen] = useState(false);
   const [selectedExternalTaskSub, setSelectedExternalTaskSub] = useState(null);
   const [externalTaskScoreInput, setExternalTaskScoreInput] = useState("");
@@ -805,7 +846,6 @@ export default function ClassDashboard() {
       setRecordTerm(activeKey);
       setExamsListQuarterFilter(activeLabel);
       setTasksListQuarterFilter(activeLabel);
-      setTasksArchiveQuarter(activeLabel);
       setTaskQuarter(activeLabel);
       setQuickTaskQuarter(activeLabel);
       setExamQuarter(activeLabel);
@@ -846,6 +886,43 @@ export default function ClassDashboard() {
       }
     }
   }, [user?.id, classId]);
+
+  useEffect(() => {
+    if (!classInfo?.name) return;
+    window.dispatchEvent(
+      new CustomEvent("wsi:classroom-header", {
+        detail: { className: classInfo.name, classId }
+      })
+    );
+  }, [classInfo?.name, classId]);
+
+  useEffect(() => {
+    return () => {
+      window.dispatchEvent(new CustomEvent("wsi:classroom-header", { detail: null }));
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isRollCallMenuOpen) return;
+    const handleClickOutside = (e) => {
+      if (rollCallMenuRef.current && !rollCallMenuRef.current.contains(e.target)) {
+        setIsRollCallMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, [isRollCallMenuOpen]);
+
+  useEffect(() => {
+    if (!isAssignmentsOverflowOpen) return;
+    const handleClickOutside = (e) => {
+      if (assignmentsOverflowRef.current && !assignmentsOverflowRef.current.contains(e.target)) {
+        setIsAssignmentsOverflowOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, [isAssignmentsOverflowOpen]);
 
   const handleTabChange = (tabName) => {
     setActiveTab(tabName);
@@ -1130,6 +1207,7 @@ export default function ClassDashboard() {
   };
 
   const handleMarkAll = (status) => {
+    setIsRollCallMenuOpen(false);
     setAttendance(prev => {
       const newState = { ...prev };
       classStudents.forEach(s => {
@@ -1142,6 +1220,28 @@ export default function ClassDashboard() {
       return newState;
     });
     if (saveSuccess) setSaveSuccess(false);
+  };
+
+  const handleShiftAttendanceDate = (deltaDays) => {
+    const nextDate = shiftYmdDate(attendanceDate, deltaDays);
+    if (!nextDate || nextDate > todayStr) return;
+    setAttendanceDate(nextDate);
+  };
+
+  const handleResetRollCall = async () => {
+    setIsRollCallMenuOpen(false);
+    if (existingSessionId) {
+      await loadSessionRecord();
+      toast.info("Roll call reset to saved session.");
+    } else {
+      const defaultState = {};
+      classStudents.forEach((s) => {
+        defaultState[s.id] = "present";
+      });
+      setAttendance(defaultState);
+      if (saveSuccess) setSaveSuccess(false);
+      toast.info("Roll call reset to default.");
+    }
   };
 
   const handleSaveAttendance = async () => {
@@ -1336,6 +1436,71 @@ export default function ClassDashboard() {
       fetchedTabsRef.current["vocabularies"] = true;
     }
   }, [activeTab, classId, user?.id]);
+
+  useEffect(() => {
+    setVisibleHistoryCount(12);
+  }, [historyRangeFilter, historyDateFilter, classId]);
+
+  const handleSwitchVocabSubmissionsTab = (nextTab) => {
+    setVocabSubmissionsTab(nextTab);
+    if (nextTab === "graded" && !hasLoadedGradedVocab && !isGradedVocabLoading) {
+      loadGradedVocabArchive(false);
+    }
+  };
+
+  const handleSaveHistoryVocabWords = async (session, nextWords, sessionKey) => {
+    if (!session) return;
+    const cleanWords = Array.from(
+      new Set(
+        (Array.isArray(nextWords) ? nextWords : [])
+          .map((w) => String(w || "").trim())
+          .filter(Boolean)
+      )
+    );
+    const primaryDocId = session.id || `${session.classId || classId}-${session.date}`;
+    const fallbackDocId = `${user?.id}_${classId}-${session.date}`;
+    setSavingHistoryVocabKey(sessionKey);
+    try {
+      try {
+        await updateDoc(doc(db, "sessions", primaryDocId), {
+          vocabularyWords: cleanWords,
+          updatedAt: new Date().toISOString()
+        });
+      } catch (primaryErr) {
+        if (fallbackDocId !== primaryDocId) {
+          await updateDoc(doc(db, "sessions", fallbackDocId), {
+            vocabularyWords: cleanWords,
+            updatedAt: new Date().toISOString()
+          });
+        } else {
+          throw primaryErr;
+        }
+      }
+
+      setRawClassSessionsHistory((prev) =>
+        prev.map((s) => {
+          const sKey = s.id || `${s.classId || classId}-${s.date}`;
+          if (s.id === session.id || sKey === sessionKey) {
+            return { ...s, vocabularyWords: cleanWords };
+          }
+          return s;
+        })
+      );
+
+      if (session.date && session.date === attendanceDate) {
+        setVocabularyWords(cleanWords);
+      }
+
+      const tag = `${user?.id}_${classId}`;
+      invalidateCache(`class_sessions_${tag}`);
+      invalidateCache(`teacher_sessions_${user?.id}`);
+      toast.success("Vocabulary updated.");
+    } catch (err) {
+      toast.error("Failed to save vocabulary: " + err.message);
+    } finally {
+      setSavingHistoryVocabKey(null);
+    }
+  };
 
   // Derived In-Memory Filtered Class Lesson History
   const classSessionsHistory = useMemo(() => {
@@ -2644,7 +2809,7 @@ export default function ClassDashboard() {
     if (!subsToMove || subsToMove.length === 0) return;
     const confirmed = await confirmDialog({
       title: "Move to Pending?",
-      message: `Are you sure you want to move all ${subsToMove.length} submission(s) in this quarter back to Pending Submissions for review?`,
+      message: `Are you sure you want to move all ${subsToMove.length} submission(s) in this term back to Pending Review?`,
       confirmText: "Move to Pending",
       type: "warning"
     });
@@ -3266,6 +3431,14 @@ export default function ClassDashboard() {
         newQ.content = "";
         newQ.points = 0;
         break;
+      case "image":
+        newQ.points = 0;
+        newQ.required = false;
+        newQ.imageUrl = "";
+        newQ.imageName = "";
+        newQ.caption = "";
+        newQ.imageSize = "medium";
+        break;
       default:
         break;
     }
@@ -3869,6 +4042,8 @@ export default function ClassDashboard() {
     setTaskReferenceFiles(Array.isArray(task.referenceFiles) ? task.referenceFiles : []);
     setTaskQuestions(task.questions || []);
     setActiveTaskQuestionId(task.questions && task.questions.length > 0 ? task.questions[0].id : null);
+    setTaskBuilderStep("details");
+    setShowManualOptionalFields(Boolean(task.description?.trim()));
     initialEditMediaKeysRef.current = new Set(collectTaskMediaKeys(task));
     sessionUploadedMediaKeysRef.current = new Set();
     setIsBuildingTask(true);
@@ -3881,8 +4056,17 @@ export default function ClassDashboard() {
     if (taskMode === "external") {
       if (!taskExternalUrl.trim()) { toast.warning("Please enter the external Google Form/Doc URL."); return; }
     } else if (taskMode === "inApp") {
-      if (taskQuestions.length === 0) { toast.warning("Please add at least one question to the quiz."); return; }
+      if (getGradedQuestions(taskQuestions).length === 0) {
+        toast.warning("Please add at least one graded question to the quiz.");
+        setTaskBuilderStep("builder");
+        return;
+      }
       for (const q of taskQuestions) {
+        if (q.type === "image" && !String(q.imageUrl || "").trim()) {
+          toast.warning("Please attach an image to each Image / Diagram block (or remove empty blocks).");
+          setTaskBuilderStep("builder");
+          return;
+        }
         if (q.type === "matching") {
           const pairs = q.matchingPairs || [];
           if (pairs.length < MIN_MATCHING_PAIRS) {
@@ -3908,7 +4092,7 @@ export default function ClassDashboard() {
       const tag = `${user.id}_${classId}`;
       const totalPoints = (taskMode === "external" || taskMode === "manual")
         ? (Number(taskMaxScore) || 50)
-        : taskQuestions.reduce((sum, q) => ['section', 'info'].includes(q.type) ? sum : sum + (Number(q.points) || 0), 0);
+        : calculateTaskQuizPoints(taskQuestions);
 
       const effectiveDueDate = taskDueDate || todayStr;
       const payload = {
@@ -4038,6 +4222,8 @@ export default function ClassDashboard() {
     setTaskReferenceFiles([]);
     setTaskQuestions([]);
     setActiveTaskQuestionId(null);
+    setTaskBuilderStep("details");
+    setShowManualOptionalFields(false);
   };
 
   const handleOpenTaskPreview = (taskToPreview = null) => {
@@ -4087,209 +4273,265 @@ export default function ClassDashboard() {
   });
 
   return (
-    <div className="space-y-8 animate-fade-in">
-      {/* Top Header & Navigation Breadcrumb */}
-      <div className="space-y-4">
-        <div className="flex items-center space-x-3">
-          <Link
-            to="/teacher"
-            className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white shadow-2xs transition-colors"
-          >
-            <ArrowLeft className="h-4 w-4" />
-            <span>Back to Dashboard</span>
-          </Link>
-        </div>
+    <div className="animate-fade-in">
+      {(() => {
+        const ungradedTasksCount = taskSubmissions.filter((s) => s.status !== "graded").length;
+        const dayPills = getCompactDayPills(classInfo.daysOfWeek || []);
+        const timeSpanLabel =
+          classInfo.startTime && classInfo.endTime
+            ? `${formatTime12Hour(classInfo.startTime)} – ${formatTime12Hour(classInfo.endTime)}`
+            : classInfo.startTime
+            ? formatTime12Hour(classInfo.startTime)
+            : "";
 
-        {/* Classroom Modern Crisp Hero Banner */}
-        <div className="relative overflow-hidden rounded-3xl bg-white dark:bg-gradient-to-r dark:from-brand-950 dark:via-slate-900 dark:to-slate-950 border border-slate-200/90 dark:border-slate-800 p-6 sm:p-8 shadow-xs dark:shadow-xl transition-colors">
-          <div className="absolute right-0 top-0 -mr-16 -mt-16 h-64 w-64 rounded-full bg-brand-500/10 dark:bg-brand-500/10 blur-3xl pointer-events-none" />
-          <div className="absolute left-1/3 bottom-0 -mb-16 h-48 w-48 rounded-full bg-indigo-500/5 dark:bg-indigo-500/10 blur-3xl pointer-events-none" />
-          <div className="relative z-10 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-6">
-            <div>
-              <div className="inline-flex items-center space-x-2 px-3 py-1 rounded-full bg-brand-50 dark:bg-brand-900/40 text-brand-700 dark:text-brand-300 border border-brand-200/80 dark:border-brand-700/60 text-xs font-bold tracking-wide mb-2.5 shadow-2xs">
-                <BookOpen className="h-3.5 w-3.5 text-brand-600 dark:text-brand-400" />
-                <span>Classroom Portal</span>
-              </div>
-              <h1 className="text-3xl sm:text-4xl font-extrabold font-heading tracking-tight text-slate-900 dark:text-white">
-                {classInfo.name}
-              </h1>
-              {classInfo.startTime && classInfo.endTime && (
-                <div className="flex items-center space-x-2 text-xs font-medium text-slate-500 dark:text-slate-300 mt-2.5 flex-wrap gap-y-1">
-                  <Clock className="h-3.5 w-3.5 text-brand-600 dark:text-brand-400 shrink-0" />
-                  <span className="font-bold text-slate-700 dark:text-slate-200">
-                    {formatTime12Hour(classInfo.startTime)} - {formatTime12Hour(classInfo.endTime)}
-                  </span>
-                  {classInfo.daysOfWeek && classInfo.daysOfWeek.length > 0 && (
-                    <span>• {classInfo.daysOfWeek.join(", ")}</span>
-                  )}
-                </div>
-              )}
-            </div>
-
-            <div className="flex items-center space-x-4 bg-slate-50/90 dark:bg-white/10 dark:backdrop-blur-md border border-slate-200/80 dark:border-white/15 px-5 py-3.5 rounded-2xl shrink-0 shadow-2xs">
-              <div className="text-center sm:text-right">
-                <div className="text-[10px] uppercase tracking-wider text-slate-400 dark:text-slate-400 font-extrabold">
-                  Enrolled Roster
-                </div>
-                <div className="text-2xl font-black text-brand-600 dark:text-brand-300 font-heading">
-                  {classStudents.length} Students
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Classroom Navigation Tabs (Draggable & Personalized) */}
-      <div className="border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
-        <nav
-          className="flex items-center gap-x-3 sm:gap-x-5 overflow-x-auto whitespace-nowrap [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden min-w-0 flex-1"
-          aria-label="Classroom Tabs"
-        >
-          {(() => {
-            const ungradedTasksCount = taskSubmissions.filter((s) => s.status !== "graded").length;
-            const tabDefs = {
-              attendance: {
-                label: "Attendance & Log",
-                icon: ClipboardCheck
-              },
-              vocabularies: {
-                label: "Vocabularies & Submissions",
+        const classroomGroups = [
+          {
+            title: "Daily",
+            items: [
+              { id: "attendance", label: "Attendance & Log", icon: ClipboardCheck },
+              {
+                id: "vocabularies",
+                label: "Vocabularies",
                 icon: BookOpen,
-                badge: pendingVocabSubmissions.length > 0 ? (
-                  <span className="ml-1 px-1.5 py-0.5 text-[11px] rounded-full bg-amber-500 text-white font-black">
-                    {pendingVocabSubmissions.length}
-                  </span>
-                ) : null
+                badge: pendingVocabSubmissions.length > 0 ? pendingVocabSubmissions.length : 0,
+                badgeTone: "amber"
+              }
+            ]
+          },
+          {
+            title: "Academics",
+            items: [
+              { id: "lesson-plans", label: "Lesson Plans", icon: FileSpreadsheet },
+              {
+                id: "tasks",
+                label: "Assignments",
+                icon: FolderKanban,
+                badge: ungradedTasksCount > 0 ? ungradedTasksCount : tasks.length > 0 ? tasks.length : 0,
+                badgeTone: ungradedTasksCount > 0 ? "blue" : "neutral",
+                badgePulse: ungradedTasksCount > 0
               },
-              exams: {
+              {
+                id: "exams",
                 label: "Exams",
                 icon: ListChecks,
-                badge: exams.length > 0 ? (
-                  <span className="ml-1 px-1.5 py-0.5 text-[11px] rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                    {exams.length}
-                  </span>
-                ) : null
+                badge: exams.length > 0 ? exams.length : 0,
+                badgeTone: "neutral"
               },
-              "lesson-plans": {
-                label: "Lesson Plans",
-                icon: FileSpreadsheet
-              },
-              tasks: {
-                label: "Assignments & Tasks",
-                icon: FolderKanban,
-                badge: (
-                  <>
-                    {tasks.length > 0 && (
-                      <span className="ml-1 px-1.5 py-0.5 text-[11px] rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                        {tasks.length}
-                      </span>
-                    )}
-                    {ungradedTasksCount > 0 && (
-                      <span
-                        className="ml-0.5 px-1.5 py-0.5 text-[10px] rounded-full bg-blue-600 text-white font-black animate-pulse"
-                        title="Pending task submissions awaiting scoring"
-                      >
-                        {ungradedTasksCount}
-                      </span>
-                    )}
-                  </>
-                )
-              },
-              record: {
-                label: "E-Class Record",
-                icon: Table
-              },
-              roster: {
+              { id: "record", label: "E-Class Record", icon: Table }
+            ]
+          },
+          {
+            title: "Class",
+            items: [
+              {
+                id: "roster",
                 label: "Class Roster",
                 icon: Users,
-                badge: (
-                  <span className="ml-1 px-1.5 py-0.5 text-[11px] rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                    {classStudents.length}
-                  </span>
-                )
+                badge: classStudents.length,
+                badgeTone: "neutral",
+                showZero: true
               }
-            };
+            ]
+          }
+        ];
 
-            return tabOrder.map((tabId) => {
-              const def = tabDefs[tabId];
-              if (!def) return null;
-              const Icon = def.icon;
-              const isActive = activeTab === tabId;
-              const isDragging = draggedTabId === tabId;
-              const isDragOver = dragOverTabId === tabId && draggedTabId !== tabId;
+        const allFlatTabs = classroomGroups.flatMap((g) => g.items);
 
-              return (
-                <button
-                  key={tabId}
-                  type="button"
-                  draggable
-                  onDragStart={(e) => handleTabDragStart(e, tabId)}
-                  onDragOver={(e) => handleTabDragOver(e, tabId)}
-                  onDragLeave={() => {
-                    if (dragOverTabId === tabId) setDragOverTabId(null);
-                  }}
-                  onDrop={(e) => handleTabDrop(e, tabId)}
-                  onDragEnd={handleTabDragEnd}
-                  onClick={() => handleTabChange(tabId)}
-                  title="Click to open • Drag to reorder tabs"
-                  className={`group flex items-center space-x-1.5 py-3.5 px-1 border-b-2 font-bold text-xs sm:text-[13px] transition-all cursor-pointer shrink-0 select-none ${
-                    isActive
-                      ? "border-brand-600 dark:border-brand-400 text-brand-600 dark:text-brand-400"
-                      : "border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
-                  } ${isDragging ? "opacity-45" : ""} ${
-                    isDragOver
-                      ? "bg-brand-50/70 dark:bg-brand-950/40 ring-1 ring-brand-500/60 rounded-t-xl"
-                      : ""
-                  }`}
-                >
-                  <GripHorizontal className="h-3 w-3 opacity-0 group-hover:opacity-50 transition-opacity cursor-grab shrink-0 -ml-0.5" />
-                  <Icon className="h-4 w-4 shrink-0" />
-                  <span>{def.label}</span>
-                  {def.badge}
-                </button>
-              );
-            });
-          })()}
-        </nav>
+        return (
+          <div className="flex flex-col lg:flex-row gap-5 items-start print:block">
+            {/* Desktop Sticky Classroom Sub-Sidebar (~224px) */}
+            <aside
+              aria-label="Classroom Navigation"
+              className="hidden lg:flex lg:flex-col lg:w-[224px] shrink-0 lg:sticky lg:top-[72px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 shadow-xs space-y-4 print:hidden"
+            >
+              {/* Compact Class Info Header */}
+              <div className="px-1.5 pb-3 border-b border-slate-200 dark:border-slate-800">
+                <h1 className="text-base font-extrabold font-heading tracking-tight text-slate-900 dark:text-white leading-snug">
+                  {classInfo.name}
+                </h1>
+                {timeSpanLabel && (
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 mt-1.5">
+                    <Clock className="h-3.5 w-3.5 text-brand-600 dark:text-brand-400 shrink-0" />
+                    <span className="truncate">{timeSpanLabel}</span>
+                  </div>
+                )}
+                {dayPills.length > 0 && (
+                  <div className="flex flex-wrap gap-1 mt-2">
+                    {dayPills.map((d, idx) => (
+                      <span
+                        key={`${d}-${idx}`}
+                        className="px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-600 dark:text-slate-300"
+                      >
+                        {d}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
 
-        {isCustomTabOrder && (
-          <button
-            type="button"
-            onClick={handleResetTabOrder}
-            title="Reset classroom tabs to default order"
-            className="inline-flex items-center space-x-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-slate-400 hover:text-brand-600 dark:text-slate-500 dark:hover:text-brand-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
-          >
-            <RotateCcw className="h-3 w-3" />
-            <span className="hidden sm:inline">Reset</span>
-          </button>
-        )}
-      </div>
+              {/* Grouped Vertical Sub-Navigation */}
+              <nav className="space-y-4">
+                {classroomGroups.map((group) => (
+                  <div key={group.title} className="space-y-1">
+                    <div className="px-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      {group.title}
+                    </div>
+                    <div className="space-y-0.5">
+                      {group.items.map((item) => {
+                        const Icon = item.icon;
+                        const isActive = activeTab === item.id;
+                        const showBadge = item.showZero || Number(item.badge || 0) > 0;
+                        const badgeClass =
+                          item.badgeTone === "amber"
+                            ? "bg-amber-500 text-white"
+                            : item.badgeTone === "blue"
+                            ? "bg-blue-600 text-white"
+                            : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200/70 dark:border-slate-700/60";
 
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => handleTabChange(item.id)}
+                            className={`group relative w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-xs transition-all cursor-pointer overflow-hidden ${
+                              isActive
+                                ? "bg-brand-100/75 dark:bg-brand-500/15 text-brand-700 dark:text-brand-300 font-semibold shadow-2xs dark:shadow-none"
+                                : "font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100"
+                            }`}
+                          >
+                            {isActive && (
+                              <span
+                                aria-hidden="true"
+                                className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-brand-600 dark:bg-brand-400"
+                              />
+                            )}
+                            <span className="flex items-center gap-2.5 min-w-0">
+                              <Icon
+                                className={`h-4 w-4 shrink-0 ${
+                                  isActive
+                                    ? "text-brand-700 dark:text-brand-400"
+                                    : "text-slate-500 dark:text-slate-500 group-hover:text-slate-700 dark:group-hover:text-slate-300"
+                                }`}
+                              />
+                              <span className="truncate">{item.label}</span>
+                            </span>
+                            {showBadge && (
+                              <span
+                                className={`ml-2 px-1.5 py-0.5 rounded-full text-[10px] font-extrabold leading-none shrink-0 ${badgeClass} ${
+                                  item.badgePulse ? "animate-pulse" : ""
+                                }`}
+                              >
+                                {item.badge}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </nav>
+            </aside>
+
+            {/* Tablet/Mobile Compact Header & Horizontal Scrollable Tab Bar (< 1024px) */}
+            <div className="lg:hidden w-full space-y-2.5 print:hidden">
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl px-4 py-3 shadow-xs flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <h1 className="text-base sm:text-lg font-extrabold font-heading text-slate-900 dark:text-white truncate">
+                    {classInfo.name}
+                  </h1>
+                  {timeSpanLabel && (
+                    <div className="flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 mt-0.5">
+                      <Clock className="h-3.5 w-3.5 text-brand-600 dark:text-brand-400 shrink-0" />
+                      <span>{timeSpanLabel}</span>
+                    </div>
+                  )}
+                </div>
+                {dayPills.length > 0 && (
+                  <div className="flex flex-wrap gap-1">
+                    {dayPills.map((d, idx) => (
+                      <span
+                        key={`m-${d}-${idx}`}
+                        className="px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-600 dark:text-slate-300"
+                      >
+                        {d}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
+                {allFlatTabs.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = activeTab === item.id;
+                  const showBadge = item.showZero || Number(item.badge || 0) > 0;
+                  const badgeClass =
+                    item.badgeTone === "amber"
+                      ? "bg-amber-500 text-white"
+                      : item.badgeTone === "blue"
+                      ? "bg-blue-600 text-white"
+                      : "bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300";
+
+                  return (
+                    <button
+                      key={`mob-${item.id}`}
+                      type="button"
+                      onClick={() => handleTabChange(item.id)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 border transition-all cursor-pointer ${
+                        isActive
+                          ? "bg-brand-600 text-white border-brand-600 shadow-xs"
+                          : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5 shrink-0" />
+                      <span>{item.label}</span>
+                      {showBadge && (
+                        <span
+                          className={`px-1.5 py-0.2 rounded-full text-[10px] font-extrabold ${
+                            isActive ? "bg-white/20 text-white" : badgeClass
+                          }`}
+                        >
+                          {item.badge}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Main Classroom Workspace Column */}
+            <div className="flex-1 min-w-0 w-full space-y-5">
       {/* TAB 1: ROSTER VIEW */}
       {activeTab === "roster" && (
-        <div className="space-y-6">
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-            <div className="relative flex-1 max-w-md">
-              <Search className="absolute left-3.5 top-2.5 h-4 w-4 text-slate-400" />
-              <input
-                type="text"
-                placeholder="Search students by name or code..."
-                value={rosterSearchQuery}
-                onChange={(e) => setRosterSearchQuery(e.target.value)}
-                className="w-full text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 rounded-xl pl-10 pr-4 py-2 outline-none focus:border-brand-500 transition-colors"
-              />
+        <div className="space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white font-heading">
+              Class Roster
+            </h2>
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="relative flex-1 sm:w-64">
+                <Search className="absolute left-3.5 top-2.5 h-4 w-4 text-slate-400" />
+                <input
+                  type="text"
+                  placeholder="Search students by name or code..."
+                  value={rosterSearchQuery}
+                  onChange={(e) => setRosterSearchQuery(e.target.value)}
+                  className="w-full text-sm border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 rounded-xl pl-10 pr-4 py-2 outline-none focus:border-brand-500 transition-colors"
+                />
+              </div>
+              <button
+                onClick={handleOpenEnrollModal}
+                className="inline-flex items-center space-x-2 rounded-xl bg-brand-600 px-4 py-2 text-sm font-semibold text-white shadow-md hover:bg-brand-700 transition-all cursor-pointer shrink-0"
+              >
+                <UserPlus className="h-4 w-4" />
+                <span>Enroll Student</span>
+              </button>
             </div>
-            <button
-              onClick={handleOpenEnrollModal}
-              className="inline-flex items-center space-x-2 rounded-xl bg-brand-600 px-4 py-2.5 text-sm font-semibold text-white shadow-md hover:bg-brand-700 transition-all cursor-pointer shrink-0"
-            >
-              <UserPlus className="h-4 w-4" />
-              <span>Enroll Student</span>
-            </button>
           </div>
 
-          <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden transition-colors">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xs overflow-hidden transition-colors">
             {isRosterLoading ? (
               <div className="py-16 text-center text-slate-400 text-xs">
                 Loading classroom roster...
@@ -4311,8 +4553,8 @@ export default function ClassDashboard() {
                       <tr key={student.id} className="hover:bg-slate-50/20 dark:hover:bg-slate-800/30">
                         <td className="px-6 py-4">
                           <div className="flex items-center space-x-3">
-                            <div className="h-8 w-8 rounded-full bg-brand-50 dark:bg-brand-900/30 border border-brand-100 dark:border-brand-800 flex items-center justify-center font-bold text-brand-600 dark:text-brand-400 uppercase">
-                              {(student.internationalName || student.name || "ST").substring(0, 2)}
+                            <div className="h-8 w-8 rounded-full bg-brand-50 dark:bg-brand-900/30 border border-brand-200/80 dark:border-brand-800 flex items-center justify-center font-bold text-brand-700 dark:text-brand-400 uppercase">
+                              {getStudentInitials(student)}
                             </div>
                             <div>
                               <div className="font-bold text-slate-800 dark:text-slate-100">{formatStudentName(student)}</div>
@@ -4364,279 +4606,459 @@ export default function ClassDashboard() {
 
       {/* TAB 2: ATTENDANCE & LOG VIEW */}
       {activeTab === "attendance" && (
-        <div className="space-y-6">
-          <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-2xl p-4 shadow-sm flex flex-col md:flex-row gap-4 justify-between items-stretch md:items-center">
-            <div className="flex-1 min-w-[180px]">
-              <label className="block text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider mb-1.5 font-heading">Session Date</label>
-              <input
-                type="date"
-                value={attendanceDate}
-                max={todayStr}
-                onChange={(e) => setAttendanceDate(e.target.value)}
-                className="w-full text-sm font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 bg-white dark:bg-slate-800 outline-none focus:border-brand-500 transition-colors"
-              />
-            </div>
-
-            <div className="flex-1 min-w-[200px]">
-              <label className="block text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider mb-1.5 font-heading">Search Student</label>
-              <div className="relative">
-                <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-                <input
-                  type="text"
-                  placeholder="Filter roster..."
-                  value={attendanceSearchQuery}
-                  onChange={(e) => setAttendanceSearchQuery(e.target.value)}
-                  className="w-full text-sm font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl pl-9 pr-4 py-2 bg-white dark:bg-slate-800 outline-none focus:border-brand-500 transition-colors"
-                />
-              </div>
-            </div>
-
-            {saveSuccess && (
-              <div className="flex items-center space-x-2 text-xs font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-900/30 border border-emerald-100 dark:border-emerald-800/50 px-4 py-2 rounded-xl">
-                <Sparkles className="h-4 w-4 text-emerald-600" />
-                <span>Attendance saved!</span>
-              </div>
-            )}
-          </div>
-
-          <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-2xl p-5 shadow-sm space-y-4">
-            <div className="flex items-center space-x-2 border-b border-slate-100 dark:border-slate-800 pb-3">
-              <div className="p-2 bg-brand-50 dark:bg-brand-900/30 text-brand-600 dark:text-brand-400 rounded-xl">
-                <BookOpen className="h-4 w-4" />
-              </div>
-              <div>
-                <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100 font-heading">Daily Lesson Log</h3>
-                <p className="text-[11px] text-slate-400 dark:text-slate-500">Record lesson topic, pages covered, and key vocabulary for this session.</p>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <div>
-                <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1.5">Lesson Topic</label>
-                <input
-                  type="text"
-                  value={topic}
-                  onChange={(e) => setTopic(e.target.value)}
-                  placeholder="e.g. Fractions & Decimals"
-                  className="w-full text-sm font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 bg-white dark:bg-slate-800 outline-none focus:border-brand-500 transition-colors"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1.5">Pages Covered</label>
-                <input
-                  type="text"
-                  value={pages}
-                  onChange={(e) => setPages(e.target.value)}
-                  placeholder="e.g. 45-52"
-                  className="w-full text-sm font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 bg-white dark:bg-slate-800 outline-none focus:border-brand-500 transition-colors"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1.5 font-heading">
-                  Vocabulary Words ({vocabularyWords.length})
-                </label>
-                <div className="space-y-2">
-                  <div className="flex items-center space-x-2">
-                    <input
-                      type="text"
-                      value={newVocabWordInput}
-                      onChange={(e) => setNewVocabWordInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          handleAddVocabWord();
-                        }
-                      }}
-                      placeholder="Type a word & press Add..."
-                      className="flex-1 text-sm font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 bg-white dark:bg-slate-800 outline-none focus:border-brand-500 transition-colors"
-                    />
-                    <button
-                      type="button"
-                      onClick={handleAddVocabWord}
-                      className="inline-flex items-center space-x-1 px-3 py-2 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold transition-all cursor-pointer shrink-0"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      <span>Add Word</span>
-                    </button>
-                  </div>
-
-                  {vocabularyWords.length > 0 ? (
-                    <div className="flex flex-wrap gap-2 pt-1">
-                      {vocabularyWords.map((word, idx) => (
-                        <span
-                          key={idx}
-                          className="inline-flex items-center space-x-1.5 px-3 py-1 rounded-xl bg-brand-50 dark:bg-brand-900/40 text-brand-700 dark:text-brand-300 font-bold text-xs border border-brand-100 dark:border-brand-800/60 shadow-2xs"
-                        >
-                          <span>{word}</span>
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveVocabWord(idx)}
-                            className="p-0.5 rounded-full hover:bg-brand-200/50 dark:hover:bg-brand-800/50 text-brand-500 dark:text-brand-400 cursor-pointer"
-                          >
-                            <X className="h-3.5 w-3.5" />
-                          </button>
-                        </span>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="text-[11px] text-slate-400 italic">No vocabulary words added yet for this session.</p>
-                  )}
+        <div className="space-y-4">
+          {/* Compact Attendance Header + Date Switcher */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white font-heading">
+                Attendance &amp; Log
+              </h2>
+              {saveSuccess && (
+                <div className="inline-flex items-center space-x-1.5 text-xs font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-900/30 border border-emerald-200 dark:border-emerald-800/50 px-3 py-1 rounded-xl">
+                  <Sparkles className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>Saved</span>
                 </div>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <div className="inline-flex items-center bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-1 shadow-2xs">
+                <button
+                  type="button"
+                  onClick={() => handleShiftAttendanceDate(-1)}
+                  title="Previous session day"
+                  aria-label="Previous day"
+                  className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </button>
+                <input
+                  type="date"
+                  value={attendanceDate}
+                  max={todayStr}
+                  onChange={(e) => setAttendanceDate(e.target.value)}
+                  aria-label="Session Date"
+                  className="text-xs font-bold text-slate-800 dark:text-slate-100 bg-transparent px-2 py-1 outline-none cursor-pointer"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleShiftAttendanceDate(1)}
+                  disabled={attendanceDate >= todayStr}
+                  title="Next session day"
+                  aria-label="Next day"
+                  className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </button>
               </div>
+              {attendanceDate !== todayStr && (
+                <button
+                  type="button"
+                  onClick={() => setAttendanceDate(todayStr)}
+                  className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-bold text-brand-700 dark:text-brand-400 hover:bg-brand-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                >
+                  Today
+                </button>
+              )}
             </div>
           </div>
 
           {isAttendanceLoading ? (
-            <div className="py-12 text-center text-slate-400 text-xs bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-2xl p-6">
+            <div className="py-12 text-center text-slate-500 dark:text-slate-400 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-xs">
               Loading session attendance records...
             </div>
           ) : classStudents.length === 0 ? (
-            <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-2xl p-12 text-center text-slate-400 space-y-3">
-              <AlertCircle className="h-8 w-8 mx-auto text-slate-300" />
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-12 text-center text-slate-500 dark:text-slate-400 space-y-3 shadow-xs">
+              <AlertCircle className="h-8 w-8 mx-auto text-slate-400 dark:text-slate-500" />
               <div className="font-bold text-slate-800 dark:text-slate-100">No Students Enrolled</div>
-              <p className="text-xs">Enroll students into this classroom portal from the Roster tab to log attendance.</p>
+              <p className="text-xs">Enroll students into this classroom portal from Class Roster to log attendance.</p>
             </div>
           ) : (
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
-              <div className="lg:col-span-2 bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden">
-                <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-slate-50/20 dark:bg-slate-800/30">
-                  <span className="text-sm font-bold text-slate-800 dark:text-slate-100">
-                    Roll Call Checklist ({filteredAttendanceStudents.length} Students)
-                  </span>
-                  <div className="flex items-center space-x-2">
-                    <button
-                      onClick={() => handleMarkAll("present")}
-                      className="text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-100 rounded-lg px-2.5 py-1 hover:bg-emerald-100 transition-all cursor-pointer"
-                    >
-                      All Present
-                    </button>
-                    <button
-                      onClick={() => handleMarkAll("excused")}
-                      className="text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-100 rounded-lg px-2.5 py-1 hover:bg-indigo-100 transition-all cursor-pointer"
-                    >
-                      All Excused
-                    </button>
-                    <button
-                      onClick={() => handleMarkAll("absent")}
-                      className="text-[10px] font-bold bg-red-50 text-red-700 border border-red-100 rounded-lg px-2.5 py-1 hover:bg-red-100 transition-all cursor-pointer"
-                    >
-                      All Absent
-                    </button>
+            <div className="grid grid-cols-1 xl:grid-cols-3 gap-5 items-start">
+              {/* Left 2/3: Roll Call Checklist FIRST (Above the Fold) + Collapsible Daily Lesson Log Below */}
+              <div className="xl:col-span-2 space-y-5">
+                {/* Roll Call Checklist */}
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xs">
+                  <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2.5 bg-slate-50/70 dark:bg-slate-800/35 rounded-t-2xl">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-bold text-slate-800 dark:text-slate-100 font-heading">
+                        Roll Call Checklist
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                        {filteredAttendanceStudents.length}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {/* Inline Roster Search */}
+                      <div className="relative">
+                        <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400 pointer-events-none" />
+                        <input
+                          type="text"
+                          placeholder="Filter roster..."
+                          value={attendanceSearchQuery}
+                          onChange={(e) => setAttendanceSearchQuery(e.target.value)}
+                          className="w-40 sm:w-48 text-xs font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl pl-8 pr-7 py-1.5 bg-white dark:bg-slate-900 outline-none focus:border-brand-500 transition-colors"
+                        />
+                        {attendanceSearchQuery && (
+                          <button
+                            type="button"
+                            onClick={() => setAttendanceSearchQuery("")}
+                            aria-label="Clear search"
+                            className="absolute right-2 top-1.5 p-0.5 rounded text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Clean Translucent All Present Button */}
+                      <button
+                        type="button"
+                        onClick={() => handleMarkAll("present")}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-500/25 hover:bg-emerald-100 dark:hover:bg-emerald-500/20 transition-colors cursor-pointer"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                        <span>All Present</span>
+                      </button>
+
+                      {/* Quick Actions Kebab Menu */}
+                      <div className="relative" ref={rollCallMenuRef}>
+                        <button
+                          type="button"
+                          onClick={() => setIsRollCallMenuOpen((prev) => !prev)}
+                          title="More Roll Call actions"
+                          aria-label="More Roll Call actions"
+                          className="p-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                        >
+                          <MoreVertical className="h-4 w-4" />
+                        </button>
+
+                        {isRollCallMenuOpen && (
+                          <div className="absolute right-0 top-full mt-1.5 w-44 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl py-1 z-30">
+                            <button
+                              type="button"
+                              onClick={() => handleMarkAll("excused")}
+                              className="w-full px-3 py-2 text-left text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                            >
+                              <FileCheck className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                              <span>Mark All Excused</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleMarkAll("absent")}
+                              className="w-full px-3 py-2 text-left text-xs font-semibold text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 flex items-center gap-2 cursor-pointer"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                              <span>Mark All Absent</span>
+                            </button>
+                            <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
+                            <button
+                              type="button"
+                              onClick={handleResetRollCall}
+                              className="w-full px-3 py-2 text-left text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                            >
+                              <RotateCcw className="h-3.5 w-3.5 text-slate-400" />
+                              <span>Reset Roll Call</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="divide-y divide-slate-200/80 dark:divide-slate-800">
+                    {filteredAttendanceStudents.length > 0 ? (
+                      filteredAttendanceStudents.map((student) => {
+                        const recordVal = attendance[student.id] || "present";
+                        const currentStatus = typeof recordVal === "object" ? recordVal?.status : recordVal;
+                        const currentMinutes = typeof recordVal === "object" ? recordVal?.minutesLate || 15 : 15;
+
+                        return (
+                          <div
+                            key={student.id}
+                            className="px-4 sm:px-5 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors"
+                          >
+                            <div className="flex items-center space-x-3 min-w-0">
+                              <div className="h-8 w-8 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center font-bold text-xs text-slate-600 dark:text-slate-300 uppercase shrink-0">
+                                {getStudentInitials(student)}
+                              </div>
+                              <span className="text-sm font-bold text-slate-800 dark:text-slate-100 truncate">
+                                {formatStudentName(student)}
+                              </span>
+                            </div>
+
+                            <div className="flex items-center space-x-2 self-end sm:self-center shrink-0">
+                              <div className="flex items-center space-x-1 bg-slate-100/80 dark:bg-slate-800/60 p-1 rounded-xl border border-slate-200 dark:border-slate-700/60">
+                                <button
+                                  type="button"
+                                  onClick={() => handleStatusChange(student.id, "present")}
+                                  className={`flex items-center space-x-1 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                                    currentStatus === "present"
+                                      ? "bg-emerald-600 text-white shadow-xs"
+                                      : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+                                  }`}
+                                >
+                                  <Check className="h-3.5 w-3.5" />
+                                  <span>Present</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleStatusChange(student.id, "late")}
+                                  className={`flex items-center space-x-1 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                                    currentStatus === "late"
+                                      ? "bg-amber-500 text-white shadow-xs"
+                                      : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+                                  }`}
+                                >
+                                  <Clock className="h-3.5 w-3.5" />
+                                  <span>Late</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleStatusChange(student.id, "excused")}
+                                  className={`flex items-center space-x-1 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                                    currentStatus === "excused"
+                                      ? "bg-indigo-600 text-white shadow-xs"
+                                      : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+                                  }`}
+                                >
+                                  <FileCheck className="h-3.5 w-3.5" />
+                                  <span>Excused</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleStatusChange(student.id, "absent")}
+                                  className={`flex items-center space-x-1 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                                    currentStatus === "absent"
+                                      ? "bg-rose-600 text-white shadow-xs"
+                                      : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+                                  }`}
+                                >
+                                  <X className="h-3.5 w-3.5" />
+                                  <span>Absent</span>
+                                </button>
+                              </div>
+
+                              {currentStatus === "late" && (
+                                <div className="flex items-center space-x-1 bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/30 px-2 py-1 rounded-xl">
+                                  <input
+                                    type="number"
+                                    min="1"
+                                    value={currentMinutes}
+                                    onChange={(e) => handleMinutesChange(student.id, parseInt(e.target.value, 10) || 0)}
+                                    className="w-10 text-center text-xs font-bold text-amber-800 dark:text-amber-300 bg-transparent outline-none"
+                                  />
+                                  <span className="text-[9px] font-bold text-amber-700 dark:text-amber-400">min</span>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })
+                    ) : (
+                      <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                        No students match &ldquo;{attendanceSearchQuery}&rdquo;.
+                      </div>
+                    )}
                   </div>
                 </div>
 
-                <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {filteredAttendanceStudents.map((student) => {
-                    const recordVal = attendance[student.id] || "present";
-                    const currentStatus = typeof recordVal === "object" ? recordVal?.status : recordVal;
-                    const currentMinutes = typeof recordVal === "object" ? recordVal?.minutesLate || 15 : 15;
+                {/* Collapsible Daily Lesson Log (Right below Roll Call) */}
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-xs space-y-4">
+                  <button
+                    type="button"
+                    onClick={() => setIsLessonLogExpanded((prev) => !prev)}
+                    className={`w-full flex items-center justify-between gap-3 text-left cursor-pointer ${
+                      isLessonLogExpanded ? "border-b border-slate-200 dark:border-slate-800 pb-3" : ""
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="p-2 bg-brand-50 dark:bg-brand-900/30 text-brand-700 dark:text-brand-400 rounded-xl shrink-0">
+                        <BookOpen className="h-4 w-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100 font-heading">
+                          Daily Lesson Log
+                        </h3>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {isLessonLogExpanded
+                            ? "Record lesson topic, pages covered, and key vocabulary for this session."
+                            : `${topic ? `Topic: ${topic}` : "No topic yet"} • ${vocabularyWords.length} vocab word${vocabularyWords.length === 1 ? "" : "s"}`}
+                        </p>
+                      </div>
+                    </div>
+                    <span className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0">
+                      {isLessonLogExpanded ? (
+                        <ChevronUp className="h-4 w-4" />
+                      ) : (
+                        <ChevronDown className="h-4 w-4" />
+                      )}
+                    </span>
+                  </button>
 
-                    return (
-                      <div key={student.id} className="px-6 py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 hover:bg-slate-50/30 dark:hover:bg-slate-800/50">
-                        <div className="flex items-center space-x-3">
-                          <div className="h-8 w-8 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center font-bold text-xs text-slate-500 uppercase">
-                            {(student.internationalName || student.name).split(" ").map(n => n[0]).join("").substring(0, 2)}
+                  {isLessonLogExpanded && (
+                    <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+                      <div className="md:col-span-5">
+                        <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1.5">
+                          Lesson Topic
+                        </label>
+                        <input
+                          type="text"
+                          value={topic}
+                          onChange={(e) => setTopic(e.target.value)}
+                          placeholder="e.g. Fractions & Decimals"
+                          className="w-full text-sm font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 bg-white dark:bg-slate-800 outline-none focus:border-brand-500 transition-colors"
+                        />
+                      </div>
+
+                      <div className="md:col-span-2">
+                        <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1.5">
+                          Pages Covered
+                        </label>
+                        <input
+                          type="text"
+                          value={pages}
+                          onChange={(e) => setPages(e.target.value)}
+                          placeholder="45-52"
+                          className="w-full text-sm font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 bg-white dark:bg-slate-800 outline-none focus:border-brand-500 transition-colors"
+                        />
+                      </div>
+
+                      <div className="md:col-span-5">
+                        <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1.5 font-heading">
+                          Vocabulary Words ({vocabularyWords.length})
+                        </label>
+                        <div className="space-y-2">
+                          <div className="flex items-center space-x-2">
+                            <input
+                              type="text"
+                              value={newVocabWordInput}
+                              onChange={(e) => setNewVocabWordInput(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.preventDefault();
+                                  handleAddVocabWord();
+                                }
+                              }}
+                              placeholder="Type a word & press Add..."
+                              className="flex-1 min-w-0 text-sm font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 bg-white dark:bg-slate-800 outline-none focus:border-brand-500 transition-colors"
+                            />
+                            <button
+                              type="button"
+                              onClick={handleAddVocabWord}
+                              className="inline-flex items-center space-x-1 px-3 py-2 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold transition-all cursor-pointer shrink-0"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                              <span>Add Word</span>
+                            </button>
                           </div>
-                          <span className="text-sm font-bold text-slate-800 dark:text-slate-200">{formatStudentName(student)}</span>
-                        </div>
 
-                        <div className="flex items-center space-x-2 self-end sm:self-center">
-                          <div className="flex items-center space-x-1 bg-slate-100/50 dark:bg-slate-800/50 p-1 rounded-xl border border-slate-200/50 dark:border-slate-700/50">
-                            <button
-                              onClick={() => handleStatusChange(student.id, "present")}
-                              className={`flex items-center space-x-1 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${currentStatus === "present" ? "bg-emerald-600 text-white shadow-sm" : "text-slate-500 hover:text-slate-800"
-                                }`}
-                            >
-                              <Check className="h-3.5 w-3.5" />
-                              <span>Present</span>
-                            </button>
-                            <button
-                              onClick={() => handleStatusChange(student.id, "late")}
-                              className={`flex items-center space-x-1 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${currentStatus === "late" ? "bg-amber-500 text-white shadow-sm" : "text-slate-500 hover:text-slate-800"
-                                }`}
-                            >
-                              <Clock className="h-3.5 w-3.5" />
-                              <span>Late</span>
-                            </button>
-                            <button
-                              onClick={() => handleStatusChange(student.id, "excused")}
-                              className={`flex items-center space-x-1 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${currentStatus === "excused" ? "bg-indigo-600 text-white shadow-sm" : "text-slate-500 hover:text-slate-800"
-                                }`}
-                            >
-                              <ShieldCheck className="h-3.5 w-3.5" />
-                              <span>Excused</span>
-                            </button>
-                            <button
-                              onClick={() => handleStatusChange(student.id, "absent")}
-                              className={`flex items-center space-x-1 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${currentStatus === "absent" ? "bg-red-500 text-white shadow-sm" : "text-slate-500 hover:text-slate-800"
-                                }`}
-                            >
-                              <X className="h-3.5 w-3.5" />
-                              <span>Absent</span>
-                            </button>
-                          </div>
-
-                          {currentStatus === "late" && (
-                            <div className="flex items-center space-x-1 bg-amber-50 border border-amber-200 px-2 py-1 rounded-xl">
-                              <input
-                                type="number"
-                                min="1"
-                                value={currentMinutes}
-                                onChange={(e) => handleMinutesChange(student.id, parseInt(e.target.value, 10) || 0)}
-                                className="w-10 text-center text-xs font-bold text-amber-700 bg-transparent outline-none"
-                              />
-                              <span className="text-[9px] font-bold text-amber-600">min</span>
+                          {vocabularyWords.length > 0 ? (
+                            <div className="flex flex-wrap gap-2 pt-1">
+                              {vocabularyWords.map((word, idx) => (
+                                <span
+                                  key={idx}
+                                  className="inline-flex items-center space-x-1.5 px-3 py-1 rounded-xl bg-brand-50 dark:bg-brand-900/40 text-brand-700 dark:text-brand-300 font-bold text-xs border border-brand-200 dark:border-brand-800/60 shadow-2xs"
+                                >
+                                  <span>{word}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveVocabWord(idx)}
+                                    className="p-0.5 rounded-full hover:bg-brand-200/50 dark:hover:bg-brand-800/50 text-brand-600 dark:text-brand-400 cursor-pointer"
+                                  >
+                                    <X className="h-3.5 w-3.5" />
+                                  </button>
+                                </span>
+                              ))}
                             </div>
+                          ) : (
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 italic">
+                              No vocabulary words added yet for this session.
+                            </p>
                           )}
                         </div>
                       </div>
-                    );
-                  })}
+                    </div>
+                  )}
                 </div>
               </div>
 
-              <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-4">
-                <h3 className="text-base font-bold text-slate-800 dark:text-slate-100 font-heading">Session Summary</h3>
-                <div className="space-y-3 text-xs font-semibold">
-                  <div className="flex justify-between border-b pb-2 text-emerald-600">
+              {/* Right 1/3: Sticky Session Summary + Pinned Primary Save Action */}
+              <div className="xl:sticky xl:top-[72px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-xs space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-base font-bold text-slate-800 dark:text-slate-100 font-heading">
+                    Session Summary
+                  </h3>
+                  <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                    {formatFriendlyDate(attendanceDate)}
+                  </span>
+                </div>
+
+                <div className="space-y-2.5 text-xs font-semibold">
+                  <div
+                    className={`flex justify-between border-b border-slate-200/80 dark:border-slate-800 pb-2 ${
+                      attendanceStats.present > 0
+                        ? "text-emerald-700 dark:text-emerald-400"
+                        : "text-slate-400 dark:text-slate-500"
+                    }`}
+                  >
                     <span>Present</span>
-                    <span className="font-bold">{attendanceStats.present}</span>
+                    <span className="font-bold tabular-nums">{attendanceStats.present}</span>
                   </div>
-                  <div className="flex justify-between border-b pb-2 text-amber-600">
+                  <div
+                    className={`flex justify-between border-b border-slate-200/80 dark:border-slate-800 pb-2 ${
+                      attendanceStats.late > 0
+                        ? "text-amber-700 dark:text-amber-400"
+                        : "text-slate-400 dark:text-slate-500"
+                    }`}
+                  >
                     <span>Late</span>
-                    <span className="font-bold">{attendanceStats.late}</span>
+                    <span className="font-bold tabular-nums">{attendanceStats.late}</span>
                   </div>
-                  <div className="flex justify-between border-b pb-2 text-indigo-600 dark:text-indigo-400">
+                  <div
+                    className={`flex justify-between border-b border-slate-200/80 dark:border-slate-800 pb-2 ${
+                      attendanceStats.excused > 0
+                        ? "text-indigo-700 dark:text-indigo-400"
+                        : "text-slate-400 dark:text-slate-500"
+                    }`}
+                  >
                     <span>Excused</span>
-                    <span className="font-bold">{attendanceStats.excused}</span>
+                    <span className="font-bold tabular-nums">{attendanceStats.excused}</span>
                   </div>
-                  <div className="flex justify-between border-b pb-2 text-red-600">
+                  <div
+                    className={`flex justify-between border-b border-slate-200/80 dark:border-slate-800 pb-2 ${
+                      attendanceStats.absent > 0
+                        ? "text-rose-700 dark:text-rose-400"
+                        : "text-slate-400 dark:text-slate-500"
+                    }`}
+                  >
                     <span>Absent</span>
-                    <span className="font-bold">{attendanceStats.absent}</span>
+                    <span className="font-bold tabular-nums">{attendanceStats.absent}</span>
                   </div>
-                  <div className="flex justify-between pt-1 font-bold text-slate-800 dark:text-slate-200">
+                  <div className="flex justify-between pt-1 font-bold text-slate-800 dark:text-slate-100">
                     <span>Total Enrolled</span>
-                    <span>{attendanceStats.total}</span>
+                    <span className="tabular-nums">{attendanceStats.total}</span>
                   </div>
                 </div>
 
                 <button
+                  type="button"
                   onClick={handleSaveAttendance}
                   disabled={isSavingAttendance}
-                  className={`w-full inline-flex items-center justify-center space-x-2 rounded-xl py-2.5 text-sm font-bold shadow-md transition-all cursor-pointer ${isSavingAttendance
+                  className={`w-full inline-flex items-center justify-center space-x-2 rounded-xl py-2.5 text-sm font-bold shadow-md transition-all cursor-pointer ${
+                    isSavingAttendance
                       ? "bg-slate-400 text-white cursor-not-allowed"
                       : "bg-brand-600 hover:bg-brand-700 text-white"
-                    }`}
+                  }`}
                 >
                   <Save className="h-4 w-4" />
                   <span>
                     {isSavingAttendance
                       ? "Saving..."
                       : existingSessionId
-                        ? "Update Attendance"
-                        : "Save Attendance"}
+                      ? "Update Attendance & Log"
+                      : "Save Attendance & Log"}
                   </span>
                 </button>
               </div>
@@ -4647,252 +5069,320 @@ export default function ClassDashboard() {
 
       {/* IB WEEKLY LESSON PLANS VIEW */}
       {activeTab === "lesson-plans" && (
-        <ClassLessonPlanTab
-          classId={classId}
-          classInfo={classInfo}
-          user={user}
-          initialWeek={searchParams.get("week")}
-        />
+        <div className="space-y-4">
+          <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white font-heading">
+            Lesson Plans
+          </h2>
+          <ClassLessonPlanTab
+            classId={classId}
+            classInfo={classInfo}
+            user={user}
+            initialWeek={searchParams.get("week")}
+          />
+        </div>
       )}
 
       {/* TAB 3: VOCABULARIES & SUBMISSIONS VIEW */}
       {activeTab === "vocabularies" && (
-        <div className="max-w-5xl mx-auto w-full space-y-8">
-          {/* Top Section: Pending Student Submissions */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-3xl p-6 shadow-sm space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+        <div className="w-full space-y-6">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white font-heading">
+              Vocabularies
+            </h2>
+          </div>
+
+          {/* Merged Tabbed Student Submissions Card (Pending + Lazy Graded Archive) */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-xs space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3.5">
               <div className="flex items-center space-x-3">
-                <div className="p-2 bg-amber-50 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 rounded-xl">
-                  <Clock className="h-5 w-5" />
+                <div
+                  className={`p-2 rounded-xl shrink-0 ${
+                    (pendingVocabSubmissions?.length || 0) > 0
+                      ? "bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400"
+                      : "bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400"
+                  }`}
+                >
+                  {(pendingVocabSubmissions?.length || 0) > 0 ? (
+                    <Clock className="h-5 w-5" />
+                  ) : (
+                    <CheckCircle className="h-5 w-5" />
+                  )}
                 </div>
                 <div>
-                  <h2 className="text-lg font-bold text-slate-800 dark:text-slate-100 font-heading">
-                    Pending Student Submissions
-                  </h2>
-                  <p className="text-xs text-slate-400 dark:text-slate-500">
-                    Review and grade vocabulary sentences submitted by students for {classInfo.name}.
+                  <h3 className="text-base font-bold text-slate-800 dark:text-slate-100 font-heading">
+                    Student Submissions
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Review student vocabulary sentences or check past graded feedback.
                   </p>
                 </div>
               </div>
-              <div className="flex items-center space-x-2">
-                <span className="text-xs font-bold text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-900/30 px-3 py-1 rounded-xl border border-amber-200 dark:border-amber-800">
-                  {pendingVocabSubmissions?.length || 0} Pending Review
-                </span>
-                <button
-                  type="button"
-                  onClick={() => loadVocabulariesData(true)}
-                  disabled={isPendingVocabLoading || isHistoryLoading}
-                  title="Refresh submissions & lesson history"
-                  className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer disabled:opacity-60"
-                >
-                  <RefreshCw className={`h-3.5 w-3.5 ${(isPendingVocabLoading || isHistoryLoading) ? "animate-spin" : ""}`} />
-                </button>
-              </div>
-            </div>
 
-            {isPendingVocabLoading ? (
-              <div className="py-8 text-center text-xs text-slate-400">Loading pending submissions...</div>
-            ) : (pendingVocabSubmissions?.length || 0) > 0 ? (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {pendingVocabSubmissions?.map((item) => (
-                  <div key={item.id} className="bg-slate-50/50 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800 rounded-2xl p-5 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-sm text-slate-800 dark:text-slate-100">{item.studentName}</span>
-                      <span className="text-[10px] font-mono text-slate-400">📅 {item.date}</span>
-                    </div>
-
-                    <div className="text-xs text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200/60 dark:border-slate-700/60 line-clamp-3 italic">
-                      "{formatSentencesText(item?.sentences)}"
-                    </div>
-
-                    <div className="flex justify-end pt-1">
-                      <button
-                        onClick={() => handleOpenVocabModal(item)}
-                        className="inline-flex items-center space-x-1.5 px-4 py-1.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold shadow-sm transition-all cursor-pointer"
-                      >
-                        <Pencil className="h-3.5 w-3.5" />
-                        <span>Review & Grade</span>
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="py-8 text-center text-slate-400 text-xs flex flex-col items-center justify-center space-y-1">
-                <CheckCircle className="h-6 w-6 text-emerald-500" />
-                <span className="font-bold text-slate-700 dark:text-slate-300">All submissions graded!</span>
-                <span>No pending vocabulary submissions for this classroom.</span>
-              </div>
-            )}
-          </div>
-
-          {/* Middle Section: Graded Submissions Archive */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-4">
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
-              <div>
-                <h2 className="text-lg font-bold text-slate-800 dark:text-slate-100 font-heading">
-                  Graded Submissions Archive
-                </h2>
-                <p className="text-xs text-slate-400 dark:text-slate-500">
-                  View previously graded vocabulary homework and edit teacher feedback.
-                </p>
-              </div>
-
-              <div className="flex items-center space-x-2 shrink-0">
-                {!hasLoadedGradedVocab ? (
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <div className="inline-flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700/70">
                   <button
                     type="button"
-                    onClick={() => loadGradedVocabArchive(false)}
-                    disabled={isGradedVocabLoading}
-                    className="inline-flex items-center space-x-1.5 px-3.5 py-1.5 rounded-xl bg-brand-50 hover:bg-brand-100 dark:bg-brand-950/40 dark:hover:bg-brand-900/50 text-brand-700 dark:text-brand-300 border border-brand-200 dark:border-brand-800/60 text-xs font-bold transition-all cursor-pointer disabled:opacity-60"
+                    onClick={() => handleSwitchVocabSubmissionsTab("pending")}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                      vocabSubmissionsTab === "pending"
+                        ? "bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-2xs"
+                        : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+                    }`}
                   >
-                    <Eye className="h-3.5 w-3.5" />
-                    <span>{isGradedVocabLoading ? "Loading..." : "Load Graded Archive"}</span>
+                    <span>Pending</span>
+                    <span
+                      className={`px-1.5 py-0.2 rounded-full text-[10px] font-extrabold ${
+                        (pendingVocabSubmissions?.length || 0) > 0
+                          ? "bg-amber-500 text-white"
+                          : "bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300"
+                      }`}
+                    >
+                      {pendingVocabSubmissions?.length || 0}
+                    </span>
                   </button>
-                ) : (
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchVocabSubmissionsTab("graded")}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                      vocabSubmissionsTab === "graded"
+                        ? "bg-white dark:bg-slate-700 text-brand-700 dark:text-brand-300 shadow-2xs"
+                        : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+                    }`}
+                  >
+                    <span>Graded Archive</span>
+                    {hasLoadedGradedVocab && (
+                      <span className="px-1.5 py-0.2 rounded-full text-[10px] font-extrabold bg-slate-200/80 dark:bg-slate-900/70 text-slate-600 dark:text-slate-300">
+                        {gradedVocabSubmissions?.length || 0}
+                      </span>
+                    )}
+                  </button>
+                </div>
+
+                {vocabSubmissionsTab === "graded" && hasLoadedGradedVocab && (
                   <>
                     <input
                       type="date"
                       value={gradedVocabDateFilter}
                       onChange={(e) => setGradedVocabDateFilter(e.target.value)}
-                      className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-xl px-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-brand-500"
+                      className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-xl px-2.5 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-brand-500"
                     />
                     {gradedVocabDateFilter ? (
                       <button
                         type="button"
                         onClick={() => setGradedVocabDateFilter("")}
-                        className="text-xs text-brand-600 dark:text-brand-400 font-bold hover:underline cursor-pointer"
+                        className="text-xs text-brand-700 dark:text-brand-400 font-bold hover:underline cursor-pointer"
                       >
-                        Clear Filter (Last 7 Days)
+                        Last 7 Days
                       </button>
                     ) : (
-                      <span className="text-[10px] font-bold text-slate-400 bg-slate-100 dark:bg-slate-800 px-2.5 py-1 rounded-lg">
-                        Showing Last 7 Days
+                      <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-1 rounded-lg">
+                        Last 7 Days
                       </span>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => loadGradedVocabArchive(true)}
-                      disabled={isGradedVocabLoading}
-                      title="Refresh graded archive"
-                      className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 cursor-pointer disabled:opacity-60"
-                    >
-                      <RefreshCw className={`h-3.5 w-3.5 ${isGradedVocabLoading ? "animate-spin" : ""}`} />
-                    </button>
                   </>
                 )}
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    vocabSubmissionsTab === "graded"
+                      ? loadGradedVocabArchive(true)
+                      : loadVocabulariesData(true)
+                  }
+                  disabled={
+                    vocabSubmissionsTab === "graded"
+                      ? isGradedVocabLoading
+                      : isPendingVocabLoading || isHistoryLoading
+                  }
+                  title={
+                    vocabSubmissionsTab === "graded"
+                      ? "Refresh graded archive"
+                      : "Refresh submissions & lesson history"
+                  }
+                  className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${
+                      (vocabSubmissionsTab === "graded"
+                        ? isGradedVocabLoading
+                        : isPendingVocabLoading || isHistoryLoading)
+                        ? "animate-spin"
+                        : ""
+                    }`}
+                  />
+                </button>
               </div>
             </div>
 
-            {isGradedVocabLoading ? (
-              <div className="py-8 text-center text-xs text-slate-400">Loading graded submissions archive...</div>
-            ) : !hasLoadedGradedVocab ? (
-              <div className="py-6 text-center text-xs text-slate-400 dark:text-slate-500">
-                Click <span className="font-bold text-brand-600 dark:text-brand-400">Load Graded Archive</span> above to view or edit past feedback.
+            {vocabSubmissionsTab === "pending" ? (
+              isPendingVocabLoading ? (
+                <div className="py-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                  Loading pending submissions...
+                </div>
+              ) : (pendingVocabSubmissions?.length || 0) > 0 ? (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {pendingVocabSubmissions?.map((item) => (
+                    <div
+                      key={item.id}
+                      className="bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-sm text-slate-800 dark:text-slate-100">
+                          {formatDisplayName(item.studentName)}
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                          <Calendar className="h-3 w-3" />
+                          <span>{formatFriendlyDate(item.date)}</span>
+                        </span>
+                      </div>
+
+                      <div className="text-xs text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-700/60 line-clamp-3 italic">
+                        "{formatSentencesText(item?.sentences)}"
+                      </div>
+
+                      <div className="flex justify-end pt-1">
+                        <button
+                          onClick={() => handleOpenVocabModal(item)}
+                          className="inline-flex items-center space-x-1.5 px-4 py-1.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold shadow-sm transition-all cursor-pointer"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                          <span>Review &amp; Grade</span>
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="py-3.5 px-4 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-900/40 flex flex-wrap items-center justify-center gap-2 text-xs">
+                  <CheckCircle className="h-4 w-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                  <span className="font-bold text-emerald-800 dark:text-emerald-300">All submissions graded!</span>
+                  <span className="text-slate-600 dark:text-slate-400">
+                    No pending vocabulary submissions right now.
+                  </span>
+                </div>
+              )
+            ) : isGradedVocabLoading ? (
+              <div className="py-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                Loading graded submissions archive...
               </div>
             ) : (gradedVocabSubmissions?.length || 0) > 0 ? (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {gradedVocabSubmissions?.map((item) => {
                   const gradeCfg = getVocabGradeConfig(item?.letterGrade);
                   return (
-                  <div key={item.id} className="bg-slate-50/50 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800 rounded-2xl p-5 space-y-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-sm text-slate-800 dark:text-slate-100">{item.studentName}</span>
-                      <div className="flex items-center space-x-2 shrink-0">
-                        <span className="text-[10px] font-mono text-slate-400">📅 {item.date}</span>
-                        {gradeCfg ? (
-                          <span className={`text-[10px] font-black px-2 py-0.5 rounded-lg border ${gradeCfg.badgeClass}`}>
-                            Grade: {gradeCfg.grade}
+                    <div
+                      key={item.id}
+                      className="bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-sm text-slate-800 dark:text-slate-100">
+                          {formatDisplayName(item.studentName)}
+                        </span>
+                        <div className="flex items-center space-x-2 shrink-0">
+                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                            <Calendar className="h-3 w-3" />
+                            <span>{formatFriendlyDate(item.date)}</span>
                           </span>
-                        ) : (
-                          <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-900/30 px-2 py-0.5 rounded border border-emerald-100 dark:border-emerald-800">
-                            Graded
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Submitted Sentences:</span>
-                      <div className="text-xs text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-900 p-2.5 rounded-xl border border-slate-200/60 dark:border-slate-700/60 line-clamp-2 italic">
-                        "{formatSentencesText(item?.sentences)}"
-                      </div>
-                    </div>
-
-                    {item.feedback && !isRichTextEmpty(item.feedback) && (
-                      <div className="space-y-1">
-                        <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 uppercase tracking-wider">Teacher Feedback:</span>
-                        <div className="bg-emerald-50/60 dark:bg-emerald-950/30 p-2.5 rounded-lg border border-emerald-100 dark:border-emerald-900">
-                          <RichTextDisplay
-                            content={item.feedback}
-                            className="text-xs font-medium text-emerald-800 dark:text-emerald-200"
-                          />
+                          {gradeCfg ? (
+                            <span className={`text-[10px] font-black px-2 py-0.5 rounded-lg border ${gradeCfg.badgeClass}`}>
+                              Grade: {gradeCfg.grade}
+                            </span>
+                          ) : (
+                            <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-900/30 px-2 py-0.5 rounded border border-emerald-200 dark:border-emerald-800">
+                              Graded
+                            </span>
+                          )}
                         </div>
                       </div>
-                    )}
 
-                    <div className="flex justify-end pt-1">
-                      <button
-                        onClick={() => handleOpenVocabModal(item)}
-                        className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-slate-200 dark:bg-slate-700 hover:bg-brand-600 hover:text-white dark:hover:bg-brand-600 text-slate-700 dark:text-slate-200 text-xs font-bold transition-all cursor-pointer"
-                      >
-                        <Pencil className="h-3.5 w-3.5" />
-                        <span>Edit Grade & Feedback</span>
-                      </button>
+                      <div className="space-y-1.5">
+                        <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                          Submitted Sentences:
+                        </span>
+                        <div className="text-xs text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-900 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700/60 line-clamp-2 italic">
+                          "{formatSentencesText(item?.sentences)}"
+                        </div>
+                      </div>
+
+                      {item.feedback && !isRichTextEmpty(item.feedback) && (
+                        <div className="space-y-1">
+                          <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 uppercase tracking-wider">
+                            Teacher Feedback:
+                          </span>
+                          <div className="bg-emerald-50/70 dark:bg-emerald-950/30 p-2.5 rounded-lg border border-emerald-200/80 dark:border-emerald-900">
+                            <RichTextDisplay
+                              content={item.feedback}
+                              className="text-xs font-medium text-emerald-800 dark:text-emerald-200"
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="flex justify-end pt-1">
+                        <button
+                          onClick={() => handleOpenVocabModal(item)}
+                          className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 hover:bg-brand-600 hover:text-white hover:border-brand-600 dark:hover:bg-brand-600 text-slate-700 dark:text-slate-200 text-xs font-bold transition-all cursor-pointer"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                          <span>Edit Grade &amp; Feedback</span>
+                        </button>
+                      </div>
                     </div>
-                  </div>
                   );
                 })}
               </div>
             ) : (
-              <div className="py-8 text-center text-slate-400 text-xs italic">
+              <div className="py-5 text-center text-slate-500 dark:text-slate-400 text-xs italic">
                 No graded submissions found for the selected date filter.
               </div>
             )}
           </div>
 
-          {/* Bottom Section: Class Vocabulary & Lesson History */}
-          <div className="space-y-6">
-            <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-2xl p-6 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
+          {/* Bottom Section: Class Vocabulary & Lesson History Directly on Canvas */}
+          <div className="space-y-4">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
               <div>
-                <h2 className="text-lg font-bold text-slate-800 dark:text-slate-100 font-heading mb-1">
-                  Class Vocabulary & Lesson History
-                </h2>
-                <p className="text-xs text-slate-400 dark:text-slate-500">
-                  Archive of all lesson topics, covered pages, and vocabulary words logged for {classInfo.name}.
+                <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 font-heading">
+                  Class Vocabulary &amp; Lesson History
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Logged lesson topics, covered pages, and vocabulary words.
                 </p>
               </div>
 
               {/* Range Selector & Calendar Picker */}
-              <div className="flex flex-wrap items-center gap-3 shrink-0">
-                <div className="flex items-center space-x-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200/60 dark:border-slate-700/60">
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                <div className="flex items-center space-x-1 bg-slate-200/75 dark:bg-slate-900 p-1 rounded-xl border border-slate-300/70 dark:border-slate-800">
                   <button
                     type="button"
                     onClick={() => { setHistoryRangeFilter("7days"); setHistoryDateFilter(""); }}
-                    className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${historyRangeFilter === "7days" && !historyDateFilter
-                        ? "bg-white dark:bg-slate-700 text-brand-600 dark:text-brand-400 shadow-xs"
-                        : "text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
-                      }`}
+                    className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                      historyRangeFilter === "7days" && !historyDateFilter
+                        ? "bg-white dark:bg-slate-800 text-brand-700 dark:text-brand-400 shadow-xs"
+                        : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+                    }`}
                   >
                     Last 7 Days
                   </button>
                   <button
                     type="button"
                     onClick={() => { setHistoryRangeFilter("30days"); setHistoryDateFilter(""); }}
-                    className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${historyRangeFilter === "30days" && !historyDateFilter
-                        ? "bg-white dark:bg-slate-700 text-brand-600 dark:text-brand-400 shadow-xs"
-                        : "text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
-                      }`}
+                    className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                      historyRangeFilter === "30days" && !historyDateFilter
+                        ? "bg-white dark:bg-slate-800 text-brand-700 dark:text-brand-400 shadow-xs"
+                        : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+                    }`}
                   >
                     Last 30 Days
                   </button>
                   <button
                     type="button"
                     onClick={() => { setHistoryRangeFilter("all"); setHistoryDateFilter(""); }}
-                    className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${historyRangeFilter === "all" && !historyDateFilter
-                        ? "bg-white dark:bg-slate-700 text-brand-600 dark:text-brand-400 shadow-xs"
-                        : "text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
-                      }`}
+                    className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                      historyRangeFilter === "all" && !historyDateFilter
+                        ? "bg-white dark:bg-slate-800 text-brand-700 dark:text-brand-400 shadow-xs"
+                        : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+                    }`}
                   >
                     All History
                   </button>
@@ -4907,13 +5397,13 @@ export default function ClassDashboard() {
                       setHistoryDateFilter(e.target.value);
                       if (e.target.value) setHistoryRangeFilter("custom");
                     }}
-                    className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-xl px-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-brand-500"
+                    className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200 rounded-xl px-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-brand-500 shadow-2xs"
                   />
                   {historyDateFilter && (
                     <button
                       type="button"
                       onClick={() => { setHistoryDateFilter(""); setHistoryRangeFilter("7days"); }}
-                      className="text-xs text-brand-600 dark:text-brand-400 font-bold hover:underline cursor-pointer"
+                      className="text-xs text-brand-700 dark:text-brand-400 font-bold hover:underline cursor-pointer"
                     >
                       Clear
                     </button>
@@ -4923,72 +5413,188 @@ export default function ClassDashboard() {
             </div>
 
             {isHistoryLoading ? (
-              <div className="py-16 text-center text-slate-400 text-xs">
+              <div className="py-12 text-center text-slate-500 dark:text-slate-400 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl">
                 Loading classroom lesson logs...
               </div>
             ) : (classSessionsHistory?.length || 0) > 0 ? (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {classSessionsHistory?.map((session, index) => {
-                  const displayPages = session?.pages || session?.page;
-                  const displayTopic = session?.topic ? session.topic : "No topic logged";
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xs overflow-hidden divide-y divide-slate-200/80 dark:divide-slate-800">
+                {classSessionsHistory.slice(0, visibleHistoryCount).map((session, index) => {
+                  const rawPages = String(session?.pages || session?.page || "").trim();
+                  const hasPages = Boolean(rawPages && rawPages.toLowerCase() !== "n/a");
+                  const hasTopic = Boolean(session?.topic && String(session.topic).trim());
+                  const displayTopic = hasTopic ? String(session.topic).trim() : "No topic logged";
+                  const sessionKey = session?.id || `${session?.classId || classId}-${session?.date || index}`;
+                  const vocabList = parseVocabArray(session?.vocabularyWords || session?.vocabularies);
+                  const isEditingThis = editingHistoryVocabKey === sessionKey;
+                  const isSavingThis = savingHistoryVocabKey === sessionKey;
+                  const tile = getDateTileParts(session?.date);
 
                   return (
-                    <div key={index} className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-2xl p-5 shadow-sm space-y-3">
-                      <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
-                        <span className="text-xs font-bold text-brand-600 dark:text-brand-400 font-mono">
-                          📅 {session?.date}
-                        </span>
-                        <div className="flex items-center space-x-2">
-                          <span className="text-[10px] font-bold bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded text-slate-600 dark:text-slate-300">
-                            Pages: {displayPages || "N/A"}
+                    <div
+                      key={sessionKey}
+                      className="group px-4 sm:px-5 py-3.5 flex items-start gap-3.5 sm:gap-4 hover:bg-slate-50/75 dark:hover:bg-slate-800/35 transition-colors"
+                    >
+                      {/* Left Mini Date Tile + Muted Weekday Below */}
+                      <div className="w-12 shrink-0 flex flex-col items-center">
+                        <div
+                          title={formatFriendlyDate(session?.date, { withWeekday: true })}
+                          className="w-12 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 py-1.5 text-center leading-none"
+                        >
+                          <span className="block text-[10px] font-extrabold uppercase tracking-wider text-brand-700 dark:text-brand-400">
+                            {tile ? tile.month : "—"}
                           </span>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteSession(session)}
-                            className="p-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-red-500 hover:border-red-200 dark:hover:border-red-800/50 hover:bg-red-50 dark:hover:bg-red-900/30 transition-colors cursor-pointer"
-                            title="Delete Log"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                          <span className="block text-base font-black text-slate-900 dark:text-white mt-0.5 tabular-nums">
+                            {tile ? tile.day : "--"}
+                          </span>
                         </div>
+                        {tile?.weekday && (
+                          <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 mt-1">
+                            {tile.weekday}
+                          </span>
+                        )}
                       </div>
 
-                      <div>
-                        <div className="text-xs font-bold text-slate-800 dark:text-slate-100">
-                          Topic: <span className="font-semibold text-slate-600 dark:text-slate-300">{displayTopic}</span>
-                        </div>
-                      </div>
+                      {/* Middle: Topic Title + Inline Vocab Tag Bar */}
+                      <div className="flex-1 min-w-0 space-y-2 pt-0.5">
+                        <h4
+                          className={`text-sm font-bold leading-snug ${
+                            hasTopic
+                              ? "text-slate-900 dark:text-slate-100"
+                              : "text-slate-500 dark:text-slate-400 italic font-medium"
+                          }`}
+                        >
+                          {displayTopic}
+                        </h4>
 
-                      <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">Vocabulary</span>
-                        {(() => {
-                          const vocabRaw = session?.vocabularyWords || session?.vocabularies;
-                          const hasVocabs = vocabRaw && (Array.isArray(vocabRaw) ? vocabRaw.length > 0 : typeof vocabRaw === 'string' && vocabRaw.trim().length > 0);
-                          const vocabList = parseVocabArray(vocabRaw);
-                          return hasVocabs ? (
-                            <div className="flex flex-wrap gap-1.5">
-                              {vocabList.map((word, wIdx) => (
-                                <span key={wIdx} className="text-xs font-semibold bg-brand-50 dark:bg-brand-900/30 text-brand-700 dark:text-brand-300 px-2 py-0.5 rounded-md border border-brand-100 dark:border-brand-800">
-                                  {word}
-                                </span>
-                              ))}
-                            </div>
-                          ) : (
-                            <span className="text-xs text-slate-400 dark:text-slate-500 italic">
-                              No vocabulary words logged
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {vocabList.map((word, wIdx) => (
+                            <span
+                              key={`${word}-${wIdx}`}
+                              className="group/pill inline-flex items-center gap-1 text-xs font-semibold bg-brand-50 dark:bg-brand-900/30 text-brand-700 dark:text-brand-300 px-2.5 py-0.5 rounded-lg border border-brand-200/70 dark:border-brand-800/80"
+                            >
+                              <span>{word}</span>
+                              <button
+                                type="button"
+                                disabled={isSavingThis}
+                                onClick={() =>
+                                  handleSaveHistoryVocabWords(
+                                    session,
+                                    vocabList.filter((_, i) => i !== wIdx),
+                                    sessionKey
+                                  )
+                                }
+                                title={`Remove "${word}"`}
+                                aria-label={`Remove ${word}`}
+                                className={`p-0.2 rounded hover:bg-brand-200/70 dark:hover:bg-brand-800 text-brand-600 dark:text-brand-300 cursor-pointer disabled:opacity-50 transition-opacity ${
+                                  isEditingThis
+                                    ? "opacity-100"
+                                    : "sm:opacity-0 sm:group-hover/pill:opacity-100 sm:focus:opacity-100"
+                                }`}
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
                             </span>
-                          );
-                        })()}
+                          ))}
+
+                          {!isEditingThis ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingHistoryVocabKey(sessionKey);
+                                setHistoryVocabInput("");
+                              }}
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500 dark:text-slate-400 hover:text-brand-700 dark:hover:text-brand-300 border border-dashed border-slate-300 dark:border-slate-700 hover:border-brand-400 dark:hover:border-brand-500 hover:bg-brand-50/50 dark:hover:bg-brand-950/30 px-2.5 py-0.5 rounded-lg transition-colors cursor-pointer"
+                            >
+                              <Plus className="h-3 w-3" />
+                              <span>{vocabList.length === 0 ? "Add vocab" : "Add"}</span>
+                            </button>
+                          ) : (
+                            <div className="inline-flex flex-wrap items-center gap-1.5">
+                              <input
+                                type="text"
+                                autoFocus
+                                value={historyVocabInput}
+                                onChange={(e) => setHistoryVocabInput(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    e.preventDefault();
+                                    const nextWord = historyVocabInput.trim();
+                                    if (!nextWord || isSavingThis) return;
+                                    setHistoryVocabInput("");
+                                    handleSaveHistoryVocabWords(session, [...vocabList, nextWord], sessionKey);
+                                  } else if (e.key === "Escape") {
+                                    e.preventDefault();
+                                    setEditingHistoryVocabKey(null);
+                                    setHistoryVocabInput("");
+                                  }
+                                }}
+                                placeholder="Type word + Enter..."
+                                className="w-40 sm:w-48 text-xs font-semibold text-slate-800 dark:text-slate-100 border border-brand-300 dark:border-brand-700 rounded-lg px-2.5 py-1 bg-slate-50 dark:bg-slate-800 outline-none focus:border-brand-500"
+                              />
+                              <button
+                                type="button"
+                                disabled={!historyVocabInput.trim() || isSavingThis}
+                                onClick={() => {
+                                  const nextWord = historyVocabInput.trim();
+                                  if (!nextWord || isSavingThis) return;
+                                  setHistoryVocabInput("");
+                                  handleSaveHistoryVocabWords(session, [...vocabList, nextWord], sessionKey);
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold disabled:opacity-50 cursor-pointer shrink-0"
+                              >
+                                {isSavingThis ? "..." : "Add"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingHistoryVocabKey(null);
+                                  setHistoryVocabInput("");
+                                }}
+                                className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold cursor-pointer shrink-0"
+                              >
+                                Done
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Right: Optional Pages Pill + Hover-Reveal Delete Button */}
+                      <div className="flex items-center gap-1.5 shrink-0 self-start pt-0.5">
+                        {hasPages && (
+                          <span className="text-[11px] font-semibold bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2.5 py-0.5 rounded-md text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                            Pages {rawPages}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSession(session)}
+                          className="p-1.5 rounded-lg text-slate-400 dark:text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-all cursor-pointer sm:opacity-0 sm:group-hover:opacity-100 sm:focus:opacity-100"
+                          title="Delete Log"
+                          aria-label="Delete Log"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
                       </div>
                     </div>
                   );
                 })}
+
+                {classSessionsHistory.length > visibleHistoryCount && (
+                  <button
+                    type="button"
+                    onClick={() => setVisibleHistoryCount((prev) => prev + 12)}
+                    className="w-full py-3 px-4 text-center text-xs font-bold text-brand-700 dark:text-brand-400 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors cursor-pointer"
+                  >
+                    Show More Sessions ({classSessionsHistory.length - visibleHistoryCount} remaining)
+                  </button>
+                )}
               </div>
             ) : (
-              <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-2xl p-12 text-center text-slate-400 space-y-2">
-                <BookOpen className="h-8 w-8 mx-auto text-slate-300" />
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-10 text-center text-slate-500 dark:text-slate-400 space-y-2 shadow-xs">
+                <BookOpen className="h-8 w-8 mx-auto text-slate-400 dark:text-slate-600" />
                 <div className="font-bold text-slate-800 dark:text-slate-100">No Lesson Records Logged</div>
-                <p className="text-xs">Log daily topics and vocabulary words under the "Attendance & Log" tab to see them archived here.</p>
+                <p className="text-xs">Log daily topics and vocabulary words under Attendance &amp; Log to see them here.</p>
               </div>
             )}
           </div>
@@ -5016,8 +5622,8 @@ export default function ClassDashboard() {
                   <h3 className="text-lg sm:text-xl font-bold text-slate-950 dark:text-white font-heading">
                     Review Vocabulary Sentences
                   </h3>
-                  <p className="text-xs text-slate-400">
-                    Student: {selectedVocabSub.studentName} ({selectedVocabSub.date})
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Student: {formatDisplayName(selectedVocabSub.studentName)} ({formatFriendlyDate(selectedVocabSub.date)})
                   </p>
                 </div>
               </div>
@@ -5436,10 +6042,10 @@ export default function ClassDashboard() {
           {/* Header Bar */}
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div>
-              <h2 className="text-lg font-bold text-slate-800 dark:text-slate-100 font-heading">
-                Exams & Assessments
+              <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white font-heading">
+                Exams &amp; Assessments
               </h2>
-              <p className="text-xs text-slate-400 dark:text-slate-500 mt-0.5">
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 Record exams, manage assessment categories, and rapidly input scores for E-Class Record and Academic Reports.
               </p>
             </div>
@@ -5657,582 +6263,512 @@ export default function ClassDashboard() {
           )}
 
           {!isBuildingTask ? (
-            /* ── Task List View ── */
-            <div className="space-y-4">
-              <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-                <div>
-                  <h2 className="text-lg font-bold text-slate-800 dark:text-slate-100 font-heading">
-                    Assignments & Tasks Studio
-                  </h2>
-                  <p className="text-xs text-slate-400 dark:text-slate-500 mt-0.5">
-                    Manage written tasks, performance tasks, manual activity scores, external Google Forms, and in-app quizzes.
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                  <div className="flex items-center space-x-2">
-                    <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Term</label>
-                    <select
-                      value={tasksListQuarterFilter}
-                      onChange={(e) => setTasksListQuarterFilter(e.target.value)}
-                      className="text-xs font-bold border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:border-brand-500 cursor-pointer"
-                    >
-                      <option value="ALL">All Terms</option>
-                      {TRIMESTER_TERM_LABELS.map((lbl) => (
-                        <option key={lbl} value={lbl}>{lbl}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleOpenQuickScoreTaskModal}
-                    className="inline-flex items-center space-x-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2.5 text-xs font-bold shadow-md transition-all cursor-pointer shrink-0 hover:scale-[1.02] active:scale-[0.98]"
-                  >
-                    <FileSpreadsheet className="h-4 w-4" />
-                    <span>+ Record Score</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      resetTaskBuilder();
-                      setIsBuildingTask(true);
-                    }}
-                    className="inline-flex items-center space-x-2 rounded-xl bg-brand-600 hover:bg-brand-700 text-white px-4 py-2.5 text-xs font-bold shadow-md transition-all cursor-pointer shrink-0"
-                  >
-                    <Plus className="h-4 w-4" />
-                    <span>Create New Task</span>
-                  </button>
-                </div>
-              </div>
+            /* ── Unified Assignments & Pending Review View ── */
+            (() => {
+              const pendingTaskSubs = (taskSubmissions || []).filter((s) => s.status !== "graded");
+              const {
+                rows: unifiedAssignmentRows,
+                allTermRows,
+                counts: assignmentCounts,
+                allGradedSubsForTerm
+              } = buildUnifiedAssignmentRows({
+                tasks,
+                submissions: taskSubmissions,
+                termFilter: tasksListQuarterFilter,
+                categoryFilter: assignmentsCategoryFilter,
+                enrolledCount: classStudents.length,
+                academicCalendar,
+                todayStr
+              });
+              const expandableRows = unifiedAssignmentRows.filter((r) => r.submissions.length > 0);
+              const allRowsExpanded =
+                expandableRows.length > 0 && expandableRows.every((r) => expandedTaskArchiveIds[r.id]);
 
-              {isTasksLoading ? (
-                <div className="py-16 text-center text-slate-400 text-sm">Loading tasks...</div>
-              ) : (() => {
-                const filteredTasks = tasksListQuarterFilter === "ALL"
-                  ? tasks
-                  : tasks.filter((t) =>
-                      doesTermMatchFilter(
-                        t.term || t.quarter || getActiveTermLabel(academicCalendar, t.dueDate || t.createdAt),
-                        tasksListQuarterFilter
-                      )
-                    );
+              const toggleAllAssignmentRows = () => {
+                if (allRowsExpanded) {
+                  setExpandedTaskArchiveIds({});
+                } else {
+                  const nextExpanded = {};
+                  expandableRows.forEach((r) => {
+                    nextExpanded[r.id] = true;
+                  });
+                  setExpandedTaskArchiveIds(nextExpanded);
+                }
+                setIsAssignmentsOverflowOpen(false);
+              };
 
-                if (filteredTasks.length === 0) {
-                  return (
-                    <div className="py-16 text-center space-y-2 bg-white dark:bg-slate-900 border border-dashed border-slate-200 dark:border-slate-700 rounded-2xl">
-                      <FolderKanban className="h-10 w-10 text-slate-300 dark:text-slate-600 mx-auto" />
-                      <p className="text-sm font-bold text-slate-700 dark:text-slate-300">
-                        {tasks.length === 0 ? "No Tasks or Quizzes Created Yet" : `No Tasks Found for ${tasksListQuarterFilter}`}
-                      </p>
-                      <p className="text-xs text-slate-400">
-                        {tasks.length === 0
-                          ? 'Click "+ Record Score" for offline/classroom scores or "Create New Task" to build an assignment or quiz.'
-                          : "Switch the Term filter or add a new activity for this term."}
+              const filterPills = [
+                { id: "all", label: "All", count: assignmentCounts.all },
+                { id: "written", label: "Written", count: assignmentCounts.written },
+                { id: "performance", label: "Performance", count: assignmentCounts.performance },
+                { id: "needs_grading", label: "Needs Grading", count: assignmentCounts.needsGrading }
+              ];
+
+              return (
+                <div className="space-y-4">
+                  {/* Top Header Row */}
+                  <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+                    <div>
+                      <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white font-heading">
+                        Assignments
+                      </h2>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                        Create quizzes, link external forms, and grade student work.
                       </p>
                     </div>
-                  );
-                }
+                    <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                      <select
+                        value={tasksListQuarterFilter}
+                        onChange={(e) => setTasksListQuarterFilter(e.target.value)}
+                        aria-label="Filter assignments by term"
+                        className="text-xs font-semibold border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:border-brand-500 cursor-pointer"
+                      >
+                        <option value="ALL">All Terms</option>
+                        {TRIMESTER_TERM_LABELS.map((lbl) => (
+                          <option key={lbl} value={lbl}>{lbl}</option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={handleOpenQuickScoreTaskModal}
+                        className="inline-flex items-center space-x-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 px-3.5 py-2 text-xs font-semibold shadow-2xs transition-colors cursor-pointer shrink-0"
+                      >
+                        <FileSpreadsheet className="h-4 w-4 text-emerald-700 dark:text-emerald-400" />
+                        <span>Log Offline Score</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          resetTaskBuilder();
+                          setIsBuildingTask(true);
+                        }}
+                        className="inline-flex items-center space-x-1.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white px-4 py-2 text-xs font-bold shadow-sm transition-colors cursor-pointer shrink-0"
+                      >
+                        <Plus className="h-4 w-4" />
+                        <span>+ New Assignment</span>
+                      </button>
+                    </div>
+                  </div>
 
-                return (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {filteredTasks.map((task) => {
-                      const taskDocId = task.firestoreId || task.id;
-                      const subsForThisTask = taskSubmissions.filter(
-                        (sub) => sub.taskId === taskDocId || sub.taskId === task.id
-                      );
-                      const gradedCount = subsForThisTask.filter((s) => s.status === "graded").length;
-                      const isFullyGraded = gradedCount === classStudents.length && classStudents.length > 0;
-
-                      return (
-                        <div
-                          key={taskDocId}
-                          className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-2xl p-5 shadow-sm space-y-3.5 transition-colors flex flex-col justify-between"
+                  {/* 2-Tab Bar + Category Filter Pills + Overflow Menu */}
+                  <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+                    <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 w-fit shadow-2xs">
+                      <button
+                        type="button"
+                        onClick={() => setAssignmentsSubTab("assignments")}
+                        className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                          assignmentsSubTab === "assignments"
+                            ? "bg-brand-600 text-white shadow-2xs"
+                            : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                        }`}
+                      >
+                        <span>Assignments</span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
+                            assignmentsSubTab === "assignments"
+                              ? "bg-white/20 text-white"
+                              : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                          }`}
                         >
-                          <div className="space-y-3.5">
-                            <div className="flex items-start justify-between gap-2">
-                              <div className="space-y-1">
-                                <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100">{task.title}</h3>
-                                <div className="flex items-center space-x-2 flex-wrap gap-y-1">
-                                  <span className={`inline-flex px-2.5 py-0.5 rounded-lg text-[10px] font-bold border ${task.category === "Performance Task"
-                                      ? "bg-purple-50 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300 border-purple-100 dark:border-purple-800"
-                                      : "bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 border-blue-100 dark:border-blue-800"
-                                    }`}>
-                                    {task.category || "Written Task"}
+                          {allTermRows.length}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAssignmentsSubTab("pending")}
+                        className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                          assignmentsSubTab === "pending"
+                            ? "bg-brand-600 text-white shadow-2xs"
+                            : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                        }`}
+                      >
+                        <span>Pending Review</span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
+                            assignmentsSubTab === "pending"
+                              ? "bg-white/20 text-white"
+                              : pendingTaskSubs.length > 0
+                              ? "bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300"
+                              : "bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300"
+                          }`}
+                        >
+                          {pendingTaskSubs.length}
+                        </span>
+                      </button>
+                    </div>
+
+                    {assignmentsSubTab === "assignments" && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {filterPills.map((pill) => {
+                            const isSelected = assignmentsCategoryFilter === pill.id;
+                            return (
+                              <button
+                                key={pill.id}
+                                type="button"
+                                onClick={() => setAssignmentsCategoryFilter(pill.id)}
+                                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
+                                  isSelected
+                                    ? "bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900 dark:border-white"
+                                    : "bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600"
+                                }`}
+                              >
+                                <span>{pill.label}</span>
+                                <span
+                                  className={`text-[10px] font-bold ${
+                                    isSelected ? "opacity-80" : "text-slate-400 dark:text-slate-500"
+                                  }`}
+                                >
+                                  {pill.count}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <div className="relative" ref={assignmentsOverflowRef}>
+                          <button
+                            type="button"
+                            onClick={() => setIsAssignmentsOverflowOpen((prev) => !prev)}
+                            title="More assignment actions"
+                            aria-label="More assignment actions"
+                            className="inline-flex items-center justify-center h-8 w-8 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                          >
+                            <MoreVertical className="h-4 w-4" />
+                          </button>
+
+                          {isAssignmentsOverflowOpen && (
+                            <div className="absolute right-0 mt-1.5 w-52 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg py-1.5 z-30">
+                              <button
+                                type="button"
+                                disabled={expandableRows.length === 0}
+                                onClick={toggleAllAssignmentRows}
+                                className="w-full px-3.5 py-2 text-left text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 flex items-center justify-between cursor-pointer"
+                              >
+                                <span>{allRowsExpanded ? "Collapse All" : "Expand All"}</span>
+                              </button>
+                              <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                              <button
+                                type="button"
+                                disabled={allGradedSubsForTerm.length === 0}
+                                onClick={() => {
+                                  setIsAssignmentsOverflowOpen(false);
+                                  handleMoveAllGradedToPending(allGradedSubsForTerm);
+                                }}
+                                className="w-full px-3.5 py-2 text-left text-xs font-semibold text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 disabled:opacity-40 flex items-center gap-2 cursor-pointer"
+                              >
+                                <Clock className="h-3.5 w-3.5 shrink-0" />
+                                <span>Move All to Pending</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Tab 1 Content: Unified Assignments List */}
+                  {assignmentsSubTab === "assignments" ? (
+                    isTasksLoading || isTaskSubmissionsLoading ? (
+                      <div className="py-16 text-center text-slate-400 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl">
+                        Loading assignments...
+                      </div>
+                    ) : unifiedAssignmentRows.length === 0 ? (
+                      <div className="py-14 text-center space-y-2 bg-white dark:bg-slate-900 border border-dashed border-slate-200 dark:border-slate-700 rounded-2xl">
+                        <FolderKanban className="h-9 w-9 text-slate-300 dark:text-slate-600 mx-auto" />
+                        <p className="text-sm font-bold text-slate-700 dark:text-slate-300">
+                          {allTermRows.length === 0
+                            ? tasksListQuarterFilter === "ALL"
+                              ? "No Assignments Created Yet"
+                              : `No Assignments Found for ${tasksListQuarterFilter}`
+                            : "No matching assignments"}
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          {allTermRows.length === 0
+                            ? 'Click "+ New Assignment" to create a quiz or link, or "Log Offline Score" for classwork.'
+                            : "Try switching the filter pill or term selector above."}
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xs divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
+                        {unifiedAssignmentRows.map((row) => {
+                          const isExpanded = !!expandedTaskArchiveIds[row.id];
+                          const toggleRowExpand = () =>
+                            setExpandedTaskArchiveIds((prev) => ({
+                              ...prev,
+                              [row.id]: !prev[row.id]
+                            }));
+
+                          const metaParts = [
+                            row.category,
+                            formatTaskModeLabel(row.mode),
+                            row.dueDate ? formatFriendlyDate(row.dueDate) : null,
+                            `${row.maxScore} pts`,
+                            tasksListQuarterFilter === "ALL" ? row.termLabel : null
+                          ].filter(Boolean);
+
+                          return (
+                            <div key={row.id} className="transition-colors">
+                              <div className="px-4 sm:px-5 py-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3.5 hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
+                                {/* Left: Expand Trigger + Title + Single Metadata Line */}
+                                <button
+                                  type="button"
+                                  onClick={toggleRowExpand}
+                                  className="flex items-start gap-3 text-left flex-1 min-w-0 cursor-pointer"
+                                >
+                                  <span
+                                    className={`mt-0.5 p-1 rounded-lg transition-colors shrink-0 ${
+                                      isExpanded
+                                        ? "bg-brand-50 dark:bg-brand-900/40 text-brand-600 dark:text-brand-400"
+                                        : "bg-slate-100 dark:bg-slate-800 text-slate-400"
+                                    }`}
+                                  >
+                                    {isExpanded ? (
+                                      <ChevronDown className="h-4 w-4" />
+                                    ) : (
+                                      <ChevronRight className="h-4 w-4" />
+                                    )}
                                   </span>
-                                  <span className="inline-flex px-2.5 py-0.5 rounded-lg text-[10px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
-                                    {normalizeTermLabel(task.term || task.quarter, task.dueDate || task.createdAt, academicCalendar)}
-                                  </span>
+                                  <div className="min-w-0 space-y-1">
+                                    <div className="flex items-center gap-2 flex-wrap">
+                                      <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate max-w-full">
+                                        {row.title}
+                                      </h3>
+                                      {row.isArchivedLegacy && (
+                                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700">
+                                          Archived
+                                        </span>
+                                      )}
+                                      {row.pendingCount > 0 && (
+                                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                                          {row.pendingCount} pending
+                                        </span>
+                                      )}
+                                    </div>
+                                    <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">
+                                      {metaParts.join(" · ")}
+                                    </p>
+                                  </div>
+                                </button>
+
+                                {/* Right: Slim Progress Bar + Primary & Quick Actions */}
+                                <div className="flex flex-wrap items-center gap-3 shrink-0 pl-8 lg:pl-0">
+                                  <button
+                                    type="button"
+                                    onClick={toggleRowExpand}
+                                    title="View student submissions"
+                                    className="text-left space-y-1 cursor-pointer group"
+                                  >
+                                    <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
+                                      <span
+                                        className={
+                                          row.isFullyGraded
+                                            ? "text-emerald-700 dark:text-emerald-400"
+                                            : row.gradedCount > 0
+                                            ? "text-amber-700 dark:text-amber-400"
+                                            : "text-slate-500 dark:text-slate-400"
+                                        }
+                                      >
+                                        {row.gradedCount} / {row.enrolledCount} graded
+                                      </span>
+                                    </div>
+                                    <div className="w-28 h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                                      <div
+                                        className={`h-full rounded-full transition-all ${
+                                          row.isFullyGraded
+                                            ? "bg-emerald-600 dark:bg-emerald-500"
+                                            : row.gradedCount > 0
+                                            ? "bg-amber-600 dark:bg-amber-500"
+                                            : "bg-slate-300 dark:bg-slate-700"
+                                        }`}
+                                        style={{ width: `${row.progressPercent}%` }}
+                                      />
+                                    </div>
+                                  </button>
+
+                                  {!row.isArchivedLegacy && row.task && (
+                                    <div
+                                      className="flex items-center gap-1.5"
+                                      onClick={(e) => e.stopPropagation()}
+                                    >
+                                      <button
+                                        type="button"
+                                        onClick={() => handleOpenTaskInputScoresModal(row.task)}
+                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold shadow-2xs transition-colors cursor-pointer"
+                                      >
+                                        <FileSpreadsheet className="h-3.5 w-3.5" />
+                                        <span>Input Scores</span>
+                                      </button>
+
+                                      {row.mode !== "manual" && (
+                                        <>
+                                          <button
+                                            type="button"
+                                            onClick={() => copyStudentTaskLink(row.id)}
+                                            title={copiedTaskId === row.id ? "Link Copied!" : "Copy Direct Student Link"}
+                                            className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
+                                              copiedTaskId === row.id
+                                                ? "bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-700"
+                                                : "border-slate-200 dark:border-slate-700 text-slate-400 hover:text-brand-600 hover:border-brand-300 dark:hover:text-brand-400"
+                                            }`}
+                                          >
+                                            {copiedTaskId === row.id ? (
+                                              <Check className="h-3.5 w-3.5" />
+                                            ) : (
+                                              <Copy className="h-3.5 w-3.5" />
+                                            )}
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleOpenTaskPreview(row.task)}
+                                            title="Preview Student View"
+                                            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-brand-600 hover:border-brand-300 dark:hover:text-brand-400 transition-colors cursor-pointer"
+                                          >
+                                            <Eye className="h-3.5 w-3.5" />
+                                          </button>
+                                        </>
+                                      )}
+
+                                      {row.mode === "external" && row.task.externalUrl && (
+                                        <a
+                                          href={row.task.externalUrl}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          title="Open External Link"
+                                          className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-brand-600 hover:border-brand-300 dark:hover:text-brand-400 transition-colors"
+                                        >
+                                          <ExternalLink className="h-3.5 w-3.5" />
+                                        </a>
+                                      )}
+
+                                      <button
+                                        type="button"
+                                        onClick={() => handleOpenEditTask(row.task)}
+                                        title="Edit Assignment"
+                                        className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-brand-600 hover:border-brand-300 dark:hover:text-brand-400 transition-colors cursor-pointer"
+                                      >
+                                        <Pencil className="h-3.5 w-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDeleteTask(row.task)}
+                                        title="Delete Assignment"
+                                        className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-red-500 hover:border-red-200 dark:hover:border-red-900 transition-colors cursor-pointer"
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" />
+                                      </button>
+                                    </div>
+                                  )}
                                 </div>
                               </div>
 
-                              <div className="flex items-center space-x-1.5 shrink-0">
-                                <span className={`inline-flex items-center space-x-1 px-2.5 py-1 rounded-xl text-[10px] font-bold border ${task.mode === "external"
-                                    ? "bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800"
-                                    : task.mode === "manual"
-                                    ? "bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800"
-                                    : "bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800"
-                                  }`}>
-                                  {task.mode === "external" ? (
-                                    <>
-                                      <ExternalLink className="h-3 w-3" />
-                                      <span>External Link</span>
-                                    </>
-                                  ) : task.mode === "manual" ? (
-                                    <>
-                                      <FileSpreadsheet className="h-3 w-3" />
-                                      <span>Manual Score</span>
-                                    </>
-                                  ) : (
-                                    <>
-                                      <ListChecks className="h-3 w-3" />
-                                      <span>In-App Quiz</span>
-                                    </>
-                                  )}
-                                </span>
-                                {task.mode !== "manual" && (
-                                  <>
-                                    <button
-                                      onClick={() => copyStudentTaskLink(taskDocId)}
-                                      className={`p-1.5 rounded-lg border transition-all cursor-pointer flex items-center space-x-1 ${
-                                        copiedTaskId === taskDocId
-                                          ? "bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 border-emerald-300 dark:border-emerald-700"
-                                          : "border-slate-200 dark:border-slate-700 text-slate-400 hover:text-brand-600 hover:border-brand-300 dark:hover:text-brand-400"
-                                      }`}
-                                      title={copiedTaskId === taskDocId ? "Link Copied!" : "Copy Direct Student Link"}
-                                    >
-                                      {copiedTaskId === taskDocId ? (
-                                        <>
-                                          <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                                          <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400">Copied!</span>
-                                        </>
-                                      ) : (
-                                        <>
-                                          <Copy className="h-3.5 w-3.5" />
-                                          <span className="text-[10px] font-bold">Copy Link</span>
-                                        </>
+                              {/* Inline Expanded Submissions Drawer */}
+                              {isExpanded && (
+                                <div className="border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40">
+                                  {row.submissions.length === 0 ? (
+                                    <div className="px-6 py-4 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                                      <span>No student submissions or recorded scores yet.</span>
+                                      {!row.isArchivedLegacy && row.task && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleOpenTaskInputScoresModal(row.task)}
+                                          className="font-bold text-brand-600 dark:text-brand-400 hover:underline cursor-pointer"
+                                        >
+                                          Input Scores →
+                                        </button>
                                       )}
-                                    </button>
-                                    <button
-                                      onClick={() => handleOpenTaskPreview(task)}
-                                      className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-brand-600 hover:border-brand-300 dark:hover:text-brand-400 transition-colors cursor-pointer"
-                                      title="Preview Student View"
-                                    >
-                                      <Eye className="h-3.5 w-3.5" />
-                                    </button>
-                                  </>
-                                )}
-                                <button
-                                  onClick={() => handleOpenEditTask(task)}
-                                  className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-brand-600 hover:border-brand-300 dark:hover:text-brand-400 transition-colors cursor-pointer"
-                                  title="Edit Task"
-                                >
-                                  <Pencil className="h-3.5 w-3.5" />
-                                </button>
-                                <button
-                                  onClick={() => handleDeleteTask(task)}
-                                  className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-red-500 hover:border-red-200 dark:hover:border-red-900 transition-colors cursor-pointer"
-                                  title="Delete Task"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </button>
-                              </div>
-                            </div>
-
-                            {task.description && (
-                              <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2 leading-relaxed">
-                                {task.description}
-                              </p>
-                            )}
-
-                            <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 font-semibold">
-                              <span className="inline-flex items-center space-x-1">
-                                <Calendar className="h-3.5 w-3.5 text-slate-400" />
-                                <span>{task.mode === "manual" ? "Date" : "Due"}: {task.dueDate || (task.mode === "manual" ? "Recorded" : "No Due Date")}</span>
-                              </span>
-
-                              <span className="inline-flex items-center space-x-1 text-slate-700 dark:text-slate-200 font-extrabold">
-                                <Sparkles className="h-3.5 w-3.5 text-brand-500" />
-                                <span>{task.totalPoints || task.maxScore || 50} pts</span>
-                              </span>
-                            </div>
-
-                            {task.mode === "external" && task.externalUrl && (
-                              <a
-                                href={task.externalUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center space-x-1.5 text-xs font-bold text-brand-600 dark:text-brand-400 hover:underline pt-1"
-                              >
-                                <span>Open Resource</span>
-                                <ExternalLink className="h-3.5 w-3.5" />
-                              </a>
-                            )}
-                          </div>
-
-                          {/* Card Footer: Grading Progress Pill + Rapid Input Scores Button */}
-                          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
-                            <span className={`inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold ${
-                              isFullyGraded
-                                ? "bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800"
-                                : gradedCount > 0
-                                ? "bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-800"
-                                : "bg-slate-50 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700"
-                            }`}>
-                              <CheckCircle className="h-3.5 w-3.5" />
-                              <span>{gradedCount} of {classStudents.length} Students Graded</span>
-                            </span>
-
-                            <button
-                              type="button"
-                              onClick={() => handleOpenTaskInputScoresModal(task)}
-                              className="inline-flex items-center space-x-1.5 px-3.5 py-2 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold shadow-sm transition-all cursor-pointer hover:scale-[1.02] active:scale-[0.98]"
-                            >
-                              <FileSpreadsheet className="h-3.5 w-3.5" />
-                              <span>Input Scores</span>
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                );
-              })()}
-              {/* ── Pending Submissions Section ── */}
-              <div className="pt-6 border-t border-slate-100 dark:border-slate-800 space-y-4">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h3 className="text-base font-bold text-slate-800 dark:text-slate-100 font-heading">
-                      Pending Submissions
-                    </h3>
-                    <p className="text-xs text-slate-400 dark:text-slate-500">
-                      Submissions waiting to be scored or reviewed.
-                    </p>
-                  </div>
-
-                  <span className="text-xs font-bold text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-900/30 px-3 py-1 rounded-lg border border-amber-100 dark:border-amber-800">
-                    {taskSubmissions.filter(s => s.status !== "graded").length} Pending
-                  </span>
-                </div>
-
-                {isTaskSubmissionsLoading ? (
-                  <div className="py-8 text-center text-slate-400 text-xs">Loading pending submissions...</div>
-                ) : taskSubmissions.filter(s => s.status !== "graded").length > 0 ? (
-                  <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-2xl overflow-hidden shadow-sm">
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-xs">
-                        <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 dark:text-slate-400 uppercase tracking-wider font-bold border-b border-slate-100 dark:border-slate-800">
-                          <tr>
-                            <th className="p-3.5">Student Name</th>
-                            <th className="p-3.5">Task Title</th>
-                            <th className="p-3.5">Mode</th>
-                            <th className="p-3.5">Submitted Date</th>
-                            <th className="p-3.5">Status</th>
-                            <th className="p-3.5">Score / Grade</th>
-                            <th className="p-3.5 text-right">Action</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-200">
-                          {taskSubmissions.filter(s => s.status !== "graded").map((sub) => {
-                            const subId = sub.firestoreId || sub.id;
-
-                            return (
-                              <tr key={subId} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/40 transition-colors">
-                                <td className="p-3.5 font-bold text-slate-900 dark:text-slate-100">
-                                  {sub.studentName || "Student"}
-                                </td>
-                                <td className="p-3.5 font-semibold">
-                                  {sub.taskTitle || "Task"}
-                                </td>
-                                <td className="p-3.5">
-                                  <span className={`inline-flex items-center space-x-1 px-2 py-0.5 rounded text-[10px] font-bold ${sub.mode === "external"
-                                      ? "bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800"
-                                      : "bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800"
-                                    }`}>
-                                    {sub.mode === "external" ? "External Link" : "In-App Quiz"}
-                                  </span>
-                                </td>
-                                <td className="p-3.5 font-mono text-[11px] text-slate-500">
-                                  {sub.submittedAt ? sub.submittedAt.split("T")[0] : "—"}
-                                </td>
-                                <td className="p-3.5">
-                                  <span className="inline-flex px-2.5 py-0.5 rounded-md text-[10px] font-bold uppercase bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300">
-                                    {sub.status === "turned_in" ? "Turned In" : "Pending Review"}
-                                  </span>
-                                </td>
-                                <td className="p-3.5 font-extrabold text-slate-400">
-                                  — / {sub.maxScore || 50} pts
-                                </td>
-                                <td className="p-3.5 text-right">
-                                  {sub.mode === "external" || sub.status === "turned_in" ? (
-                                    <button
-                                      onClick={() => handleOpenExternalTaskGradingModal(sub)}
-                                      className="inline-flex items-center space-x-1 px-3 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-700 text-white font-bold text-xs shadow-2xs transition-all cursor-pointer"
-                                    >
-                                      <span>Enter Grade</span>
-                                    </button>
+                                    </div>
                                   ) : (
-                                    <button
-                                      onClick={() => handleOpenQuizGradingModal(sub)}
-                                      className="inline-flex items-center space-x-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-2xs transition-all cursor-pointer"
-                                    >
-                                      <span>Review & Grade</span>
-                                    </button>
-                                  )}
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="py-8 text-center text-slate-400 text-xs italic bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-2xl">
-                    No pending submissions to review.
-                  </div>
-                )}
-              </div>
-
-              {/* ── Quarterly Graded Archive Section ── */}
-              <div className="pt-6 border-t border-slate-100 dark:border-slate-800 space-y-4">
-                {(() => {
-                  const gradedSubs = (taskSubmissions || []).filter(s => s.status === "graded");
-                  const quarterlyGradedSubs = gradedSubs.filter(sub => {
-                    const parentTask = (tasks || []).find(t => t.firestoreId === sub.taskId || t.id === sub.taskId);
-                    if (parentTask?.term || parentTask?.quarter) {
-                      return doesTermMatchFilter(parentTask.term || parentTask.quarter, tasksArchiveQuarter);
-                    }
-                    return true;
-                  });
-
-                  // Group graded submissions by task
-                  const tasksMap = {};
-                  quarterlyGradedSubs.forEach(sub => {
-                    const key = sub.taskId || sub.taskTitle || "unknown";
-                    if (!tasksMap[key]) {
-                      const parentTask = (tasks || []).find(t => t.firestoreId === sub.taskId || t.id === sub.taskId);
-                      tasksMap[key] = {
-                        taskId: key,
-                        taskTitle: parentTask?.title || sub.taskTitle || "Untitled Task",
-                        category: parentTask?.category || sub.category || "Written Task",
-                        mode: parentTask?.mode || sub.mode || "inApp",
-                        quarter: parentTask?.quarter || tasksArchiveQuarter,
-                        dueDate: parentTask?.dueDate || "",
-                        maxScore: sub.maxScore || parentTask?.totalPoints || parentTask?.maxScore || 50,
-                        submissions: []
-                      };
-                    }
-                    tasksMap[key].submissions.push(sub);
-                  });
-
-                  const groupedTasks = Object.values(tasksMap).sort((a, b) => {
-                    if (a.dueDate && b.dueDate) return b.dueDate.localeCompare(a.dueDate);
-                    return a.taskTitle.localeCompare(b.taskTitle);
-                  });
-
-                  // Sort submissions within each group alphabetically by studentName
-                  groupedTasks.forEach(group => {
-                    group.submissions.sort((a, b) => (a.studentName || "").localeCompare(b.studentName || ""));
-                  });
-
-                  const allExpanded = groupedTasks.length > 0 && groupedTasks.every(t => expandedTaskArchiveIds[t.taskId]);
-                  const toggleAllTaskArchive = () => {
-                    if (allExpanded) {
-                      setExpandedTaskArchiveIds({});
-                    } else {
-                      const newExpanded = {};
-                      groupedTasks.forEach(t => { newExpanded[t.taskId] = true; });
-                      setExpandedTaskArchiveIds(newExpanded);
-                    }
-                  };
-
-                  return (
-                    <div className="space-y-4">
-                      {/* Section Header with Quarter Filter and Expand/Collapse All */}
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        <div>
-                          <div className="flex items-center space-x-2">
-                            <h3 className="text-base font-bold text-slate-800 dark:text-slate-100 font-heading">
-                              Graded Archive
-                            </h3>
-                            {groupedTasks.length > 0 && (
-                              <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200/60 dark:border-slate-700/60">
-                                {groupedTasks.length} {groupedTasks.length === 1 ? "Task" : "Tasks"}
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-xs text-slate-400 dark:text-slate-500 mt-0.5">
-                            Archived and graded task submissions organized by task and term.
-                          </p>
-                        </div>
-
-                        <div className="flex items-center space-x-3 shrink-0">
-                          {quarterlyGradedSubs.length > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => handleMoveAllGradedToPending(quarterlyGradedSubs)}
-                              className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 text-amber-700 dark:text-amber-300 text-xs font-bold transition-all cursor-pointer shadow-xs"
-                              title="Move all submissions in this term back to Pending Submissions"
-                            >
-                              <Clock className="h-3.5 w-3.5" />
-                              <span>Move All to Pending</span>
-                            </button>
-                          )}
-
-                          {groupedTasks.length > 0 && (
-                            <button
-                              type="button"
-                              onClick={toggleAllTaskArchive}
-                              className="text-xs font-bold text-brand-600 dark:text-brand-400 hover:underline cursor-pointer"
-                            >
-                              {allExpanded ? "Collapse All" : "Expand All"}
-                            </button>
-                          )}
-
-                          <div className="flex items-center space-x-2">
-                            <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Term</label>
-                            <select
-                              value={tasksArchiveQuarter}
-                              onChange={(e) => setTasksArchiveQuarter(e.target.value)}
-                              className="text-xs font-bold border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-1.5 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:border-brand-500 cursor-pointer"
-                            >
-                              {TRIMESTER_TERM_LABELS.map((lbl) => (
-                                <option key={lbl} value={lbl}>{lbl}</option>
-                              ))}
-                            </select>
-                          </div>
-                        </div>
-                      </div>
-
-                      {isTaskSubmissionsLoading ? (
-                        <div className="py-8 text-center text-slate-400 text-xs">Loading graded archive...</div>
-                      ) : groupedTasks.length === 0 ? (
-                        <div className="py-8 text-center text-slate-400 text-xs italic bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-2xl">
-                          No graded task submissions found for {tasksArchiveQuarter}.
-                        </div>
-                      ) : (
-                        <div className="space-y-3">
-                          {groupedTasks.map((group) => {
-                            const isExpanded = !!expandedTaskArchiveIds[group.taskId];
-
-                            return (
-                              <div
-                                key={group.taskId}
-                                className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-2xl overflow-hidden shadow-xs transition-colors"
-                              >
-                                {/* Collapsible Task Header */}
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setExpandedTaskArchiveIds(prev => ({
-                                      ...prev,
-                                      [group.taskId]: !prev[group.taskId]
-                                    }));
-                                  }}
-                                  className="w-full flex items-center justify-between p-4 sm:p-5 hover:bg-slate-50/60 dark:hover:bg-slate-800/40 text-left transition-colors cursor-pointer"
-                                >
-                                  <div className="flex items-center space-x-3 min-w-0">
-                                    <div className={`p-2 rounded-xl shrink-0 transition-transform duration-200 ${
-                                      isExpanded
-                                        ? "rotate-180 bg-brand-50 dark:bg-brand-900/30 text-brand-600 dark:text-brand-400"
-                                        : "bg-slate-100 dark:bg-slate-800 text-slate-400"
-                                    }`}>
-                                      <ChevronDown className="h-4 w-4" />
-                                    </div>
-
-                                    <div className="min-w-0 space-y-1">
-                                      <div className="flex items-center space-x-2 flex-wrap gap-y-1">
-                                        <h4 className="text-sm font-bold text-slate-800 dark:text-slate-100">
-                                          {group.taskTitle}
-                                        </h4>
-                                        <span className={`inline-flex px-2 py-0.5 rounded-lg text-[10px] font-bold border shrink-0 ${
-                                          group.category === "Performance Task"
-                                            ? "bg-purple-50 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300 border-purple-100 dark:border-purple-800"
-                                            : "bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 border-blue-100 dark:border-blue-800"
-                                        }`}>
-                                          {group.category || "Written Task"}
-                                        </span>
-                                        <span className={`inline-flex items-center space-x-1 px-2 py-0.5 rounded-lg text-[10px] font-bold border shrink-0 ${
-                                          group.mode === "external"
-                                            ? "bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800"
-                                            : group.mode === "manual"
-                                            ? "bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800"
-                                            : "bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800"
-                                        }`}>
-                                          {group.mode === "external" ? "External Link" : group.mode === "manual" ? "Manual Score" : "In-App Quiz"}
-                                        </span>
-                                      </div>
-
-                                      <div className="flex items-center space-x-3 text-xs text-slate-400 dark:text-slate-500 font-semibold">
-                                        {group.dueDate && <span>Due: {group.dueDate}</span>}
-                                        {group.dueDate && <span>•</span>}
-                                        <span>Max Score: {group.maxScore} pts</span>
-                                      </div>
-                                    </div>
-                                  </div>
-
-                                  <div className="flex items-center space-x-2 shrink-0 ml-3">
-                                    <span className="text-xs font-bold px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200/60 dark:border-slate-700/60">
-                                      {group.submissions.length} {group.submissions.length === 1 ? "student" : "students"}
-                                    </span>
-                                  </div>
-                                </button>
-
-                                {/* Expanded Student Submissions Table */}
-                                {isExpanded && (
-                                  <div className="border-t border-slate-100 dark:border-slate-800 bg-slate-50/20 dark:bg-slate-900/40">
                                     <div className="overflow-x-auto">
                                       <table className="w-full text-left text-xs">
-                                        <thead className="bg-slate-50/80 dark:bg-slate-800/60 text-slate-500 dark:text-slate-400 uppercase tracking-wider font-bold border-b border-slate-100 dark:border-slate-800">
+                                        <thead className="bg-slate-100/70 dark:bg-slate-800/60 text-slate-500 dark:text-slate-400 uppercase tracking-wider font-bold border-b border-slate-200/70 dark:border-slate-800">
                                           <tr>
-                                            <th className="p-3.5 pl-6">Student Name</th>
-                                            <th className="p-3.5">Submitted Date</th>
-                                            <th className="p-3.5">Status</th>
-                                            <th className="p-3.5">Score / Grade</th>
-                                            <th className="p-3.5 text-right pr-6">Action</th>
+                                            <th className="py-2.5 pl-6 pr-3">Student</th>
+                                            <th className="py-2.5 px-3">Date</th>
+                                            <th className="py-2.5 px-3">Status</th>
+                                            <th className="py-2.5 px-3">Score</th>
+                                            <th className="py-2.5 pl-3 pr-6 text-right">Action</th>
                                           </tr>
                                         </thead>
                                         <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-200">
-                                          {group.submissions.map((sub) => {
+                                          {row.submissions.map((sub) => {
                                             const subId = sub.firestoreId || sub.id;
+                                            const isGraded = sub.status === "graded";
+                                            const submittedYmd = sub.submittedAt ? sub.submittedAt.split("T")[0] : "";
 
                                             return (
-                                              <tr key={subId} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/60 transition-colors">
-                                                <td className="p-3.5 pl-6 font-bold text-slate-900 dark:text-slate-100">
-                                                  {sub.studentName || "Student"}
+                                              <tr key={subId} className="hover:bg-white/70 dark:hover:bg-slate-800/40 transition-colors">
+                                                <td className="py-3 pl-6 pr-3 font-bold text-slate-900 dark:text-slate-100">
+                                                  {formatDisplayName(sub.studentName || "Student")}
                                                 </td>
-                                                <td className="p-3.5 font-mono text-[11px] text-slate-500">
-                                                  {sub.submittedAt ? sub.submittedAt.split("T")[0] : "—"}
+                                                <td className="py-3 px-3 text-slate-500 dark:text-slate-400">
+                                                  {submittedYmd ? formatFriendlyDate(submittedYmd) : "—"}
                                                 </td>
-                                                <td className="p-3.5">
-                                                  <span className="inline-flex px-2.5 py-0.5 rounded-md text-[10px] font-bold uppercase bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-300">
-                                                    Graded
-                                                  </span>
+                                                <td className="py-3 px-3">
+                                                  {isGraded ? (
+                                                    <span className="inline-flex px-2 py-0.5 rounded-md text-[10px] font-bold uppercase bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-300">
+                                                      Graded
+                                                    </span>
+                                                  ) : (
+                                                    <span className="inline-flex px-2 py-0.5 rounded-md text-[10px] font-bold uppercase bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300">
+                                                      {sub.status === "turned_in" ? "Turned In" : "Pending Review"}
+                                                    </span>
+                                                  )}
                                                 </td>
-                                                <td className="p-3.5 font-extrabold text-slate-900 dark:text-slate-100">
-                                                  {sub.score} / {sub.maxScore || group.maxScore || 50} pts
+                                                <td className="py-3 px-3 font-extrabold text-slate-900 dark:text-slate-100">
+                                                  {isGraded
+                                                    ? `${sub.score} / ${sub.maxScore || row.maxScore} pts`
+                                                    : `— / ${sub.maxScore || row.maxScore} pts`}
                                                 </td>
-                                                <td className="p-3.5 text-right pr-6 space-x-2">
-                                                  <button
-                                                    onClick={() => handleMoveSubToPending(sub)}
-                                                    className="inline-flex items-center space-x-1 px-2.5 py-1.5 rounded-lg border border-amber-200 dark:border-amber-800/60 bg-amber-50 dark:bg-amber-950/30 hover:bg-amber-100 dark:hover:bg-amber-900/50 text-amber-700 dark:text-amber-300 font-bold text-xs transition-all cursor-pointer"
-                                                    title="Move back to Pending Submissions"
-                                                  >
-                                                    <Clock className="h-3 w-3" />
-                                                    <span>To Pending</span>
-                                                  </button>
-                                                  {sub.mode === "manual" || group.mode === "manual" || sub.mode === "external" || sub.status === "turned_in" || !sub.answers ? (
+                                                <td className="py-3 pl-3 pr-6 text-right space-x-2">
+                                                  {isGraded ? (
+                                                    <>
+                                                      <button
+                                                        type="button"
+                                                        onClick={() => handleMoveSubToPending(sub)}
+                                                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-200 dark:border-amber-800/60 bg-amber-50 dark:bg-amber-950/30 hover:bg-amber-100 dark:hover:bg-amber-900/50 text-amber-800 dark:text-amber-300 font-bold text-xs transition-colors cursor-pointer"
+                                                        title="Move back to Pending Review"
+                                                      >
+                                                        <Clock className="h-3 w-3" />
+                                                        <span>To Pending</span>
+                                                      </button>
+                                                      {sub.mode === "manual" ||
+                                                      row.mode === "manual" ||
+                                                      sub.mode === "external" ||
+                                                      sub.status === "turned_in" ||
+                                                      !sub.answers ? (
+                                                        <button
+                                                          type="button"
+                                                          onClick={() => handleOpenExternalTaskGradingModal(sub)}
+                                                          className="inline-flex items-center px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs transition-colors cursor-pointer"
+                                                        >
+                                                          Edit Grade
+                                                        </button>
+                                                      ) : (
+                                                        <button
+                                                          type="button"
+                                                          onClick={() => handleOpenQuizGradingModal(sub)}
+                                                          className="inline-flex items-center px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs transition-colors cursor-pointer"
+                                                        >
+                                                          Review Grade
+                                                        </button>
+                                                      )}
+                                                    </>
+                                                  ) : sub.mode === "external" || sub.status === "turned_in" ? (
                                                     <button
+                                                      type="button"
                                                       onClick={() => handleOpenExternalTaskGradingModal(sub)}
-                                                      className="inline-flex items-center space-x-1 px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs transition-all cursor-pointer"
+                                                      className="inline-flex items-center px-3 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-700 text-white font-bold text-xs transition-colors cursor-pointer"
                                                     >
-                                                      <span>Edit Grade</span>
+                                                      Enter Grade
                                                     </button>
                                                   ) : (
                                                     <button
+                                                      type="button"
                                                       onClick={() => handleOpenQuizGradingModal(sub)}
-                                                      className="inline-flex items-center space-x-1 px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs transition-all cursor-pointer"
+                                                      className="inline-flex items-center px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition-colors cursor-pointer"
                                                     >
-                                                      <span>Review Grade</span>
+                                                      Review &amp; Grade
                                                     </button>
                                                   )}
                                                 </td>
@@ -6242,501 +6778,891 @@ export default function ClassDashboard() {
                                         </tbody>
                                       </table>
                                     </div>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )
+                  ) : (
+                    /* Tab 2 Content: Pending Review Inbox */
+                    isTaskSubmissionsLoading ? (
+                      <div className="py-12 text-center text-slate-400 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl">
+                        Loading pending submissions...
+                      </div>
+                    ) : pendingTaskSubs.length === 0 ? (
+                      <div className="px-5 py-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl flex items-center gap-3 shadow-2xs">
+                        <span className="h-8 w-8 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                          <CheckCircle className="h-4 w-4" />
+                        </span>
+                        <div>
+                          <p className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                            All caught up!
+                          </p>
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            No pending student submissions waiting for review.
+                          </p>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-xs">
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left text-xs">
+                            <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 dark:text-slate-400 uppercase tracking-wider font-bold border-b border-slate-200 dark:border-slate-800">
+                              <tr>
+                                <th className="p-3.5 pl-5">Student Name</th>
+                                <th className="p-3.5">Assignment</th>
+                                <th className="p-3.5">Mode</th>
+                                <th className="p-3.5">Submitted</th>
+                                <th className="p-3.5">Status</th>
+                                <th className="p-3.5">Score</th>
+                                <th className="p-3.5 pr-5 text-right">Action</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-200">
+                              {pendingTaskSubs.map((sub) => {
+                                const subId = sub.firestoreId || sub.id;
+                                const submittedYmd = sub.submittedAt ? sub.submittedAt.split("T")[0] : "";
+
+                                return (
+                                  <tr key={subId} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40 transition-colors">
+                                    <td className="p-3.5 pl-5 font-bold text-slate-900 dark:text-slate-100">
+                                      {formatDisplayName(sub.studentName || "Student")}
+                                    </td>
+                                    <td className="p-3.5 font-semibold">
+                                      {sub.taskTitle || "Assignment"}
+                                    </td>
+                                    <td className="p-3.5">
+                                      <span
+                                        className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold border ${
+                                          sub.mode === "external"
+                                            ? "bg-amber-50 dark:bg-amber-900/30 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800"
+                                            : "bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800"
+                                        }`}
+                                      >
+                                        {sub.mode === "external" ? "External Link" : "In-App Quiz"}
+                                      </span>
+                                    </td>
+                                    <td className="p-3.5 text-slate-500 dark:text-slate-400">
+                                      {submittedYmd ? formatFriendlyDate(submittedYmd) : "—"}
+                                    </td>
+                                    <td className="p-3.5">
+                                      <span className="inline-flex px-2.5 py-0.5 rounded-md text-[10px] font-bold uppercase bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300">
+                                        {sub.status === "turned_in" ? "Turned In" : "Pending Review"}
+                                      </span>
+                                    </td>
+                                    <td className="p-3.5 font-extrabold text-slate-400">
+                                      — / {sub.maxScore || 50} pts
+                                    </td>
+                                    <td className="p-3.5 pr-5 text-right">
+                                      {sub.mode === "external" || sub.status === "turned_in" ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleOpenExternalTaskGradingModal(sub)}
+                                          className="inline-flex items-center px-3 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-700 text-white font-bold text-xs shadow-2xs transition-colors cursor-pointer"
+                                        >
+                                          Enter Grade
+                                        </button>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleOpenQuizGradingModal(sub)}
+                                          className="inline-flex items-center px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-2xs transition-colors cursor-pointer"
+                                        >
+                                          Review &amp; Grade
+                                        </button>
+                                      )}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    )
+                  )}
+                </div>
+              );
+            })()
+          ) : (
+            /* ── Task Builder Studio View ── */
+            (() => {
+              const gradedQuestionsCount = getGradedQuestions(taskQuestions).length;
+              const liveQuizTotalPoints = calculateTaskQuizPoints(taskQuestions);
+              const modeOptions = [
+                {
+                  id: "external",
+                  label: "External Link",
+                  desc: "Google Form, Docs, or external resource",
+                  icon: ExternalLink,
+                  iconColor: "text-amber-700 dark:text-amber-400",
+                  badgeBg: "bg-amber-50 dark:bg-amber-900/30"
+                },
+                {
+                  id: "inApp",
+                  label: "In-App Quiz",
+                  desc: "Interactive questions & auto-grading",
+                  icon: ListChecks,
+                  iconColor: "text-emerald-700 dark:text-emerald-400",
+                  badgeBg: "bg-emerald-50 dark:bg-emerald-900/30"
+                },
+                {
+                  id: "manual",
+                  label: "Manual Score",
+                  desc: "Log offline classwork or paper scores",
+                  icon: FileSpreadsheet,
+                  iconColor: "text-indigo-700 dark:text-indigo-400",
+                  badgeBg: "bg-indigo-50 dark:bg-indigo-900/30"
+                }
+              ];
+
+              return (
+                <div
+                  className={`${
+                    taskMode === "inApp" && taskBuilderStep === "builder"
+                      ? "max-w-5xl"
+                      : "max-w-4xl"
+                  } mx-auto w-full space-y-5 transition-all`}
+                >
+                  {/* Sticky Top Studio Bar */}
+                  <div className="sticky top-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur border border-slate-200 dark:border-slate-800 rounded-2xl px-4 py-3 shadow-xs flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <button
+                        type="button"
+                        onClick={resetTaskBuilder}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+                      >
+                        <ArrowLeft className="h-3.5 w-3.5" />
+                        <span>Back</span>
+                      </button>
+                      <div className="min-w-0">
+                        <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate max-w-[200px] sm:max-w-[280px]">
+                          {taskTitle.trim() || (editingTaskId ? "Edit Assignment" : "New Assignment")}
+                        </h2>
+                        <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                          {taskMode === "inApp"
+                            ? `${gradedQuestionsCount} ${gradedQuestionsCount === 1 ? "Question" : "Questions"} · ${liveQuizTotalPoints} pts`
+                            : `${formatTaskModeLabel(taskMode)} · ${Number(taskMaxScore) || 0} pts`}
+                        </p>
+                      </div>
+                    </div>
+
+                    {taskMode === "inApp" && (
+                      <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700">
+                        <button
+                          type="button"
+                          onClick={() => setTaskBuilderStep("details")}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                            taskBuilderStep === "details"
+                              ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs"
+                              : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                          }`}
+                        >
+                          1. Details
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setTaskBuilderStep("builder")}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                            taskBuilderStep === "builder"
+                              ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs"
+                              : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                          }`}
+                        >
+                          2. Quiz Builder ({gradedQuestionsCount})
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      {taskMode !== "manual" && (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenTaskPreview()}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-bold transition-colors cursor-pointer"
+                          title="Preview Student View"
+                        >
+                          <Eye className="h-3.5 w-3.5 text-brand-600 dark:text-brand-400" />
+                          <span>Preview</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handlePublishTask}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white px-4 py-2 text-xs font-bold shadow-sm transition-colors cursor-pointer"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                        <span>
+                          {editingTaskId
+                            ? "Save Changes"
+                            : taskMode === "manual"
+                            ? "Save & Input Scores"
+                            : "Publish"}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Step 1: Details & Mode Selection */}
+                  {(taskMode !== "inApp" || taskBuilderStep === "details") && (
+                    <div className="space-y-5 animate-fade-in">
+                      {/* 3-Column Horizontal Task Mode Selector at the Very Top */}
+                      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-xs space-y-3">
+                        <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                          Select Assignment Mode
+                        </label>
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                          {modeOptions.map((opt) => {
+                            const Icon = opt.icon;
+                            const isSelected = taskMode === opt.id;
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => {
+                                  setTaskMode(opt.id);
+                                  if (opt.id !== "inApp") setTaskBuilderStep("details");
+                                }}
+                                className={`p-3.5 rounded-xl border-2 text-left transition-all cursor-pointer flex items-start gap-3 ${
+                                  isSelected
+                                    ? "border-brand-500 bg-brand-50/40 dark:bg-brand-900/25 shadow-2xs"
+                                    : "border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 bg-white dark:bg-slate-800/40"
+                                }`}
+                              >
+                                <span
+                                  className={`h-8 w-8 rounded-lg ${opt.badgeBg} flex items-center justify-center shrink-0 mt-0.5`}
+                                >
+                                  <Icon className={`h-4 w-4 ${opt.iconColor}`} />
+                                </span>
+                                <div className="min-w-0">
+                                  <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                                    {opt.label}
                                   </div>
-                                )}
-                              </div>
+                                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                                    {opt.desc}
+                                  </p>
+                                </div>
+                              </button>
                             );
                           })}
                         </div>
-                      )}
-                    </div>
-                  );
-                })()}
-              </div>
-            </div>
-          ) : (
-            /* ── Task Builder Studio View ── */
-            <div className="max-w-3xl mx-auto w-full space-y-6">
-              {/* Builder Header */}
-              <div className="flex items-center justify-between">
-                <button
-                  onClick={resetTaskBuilder}
-                  className="inline-flex items-center space-x-1.5 text-xs font-bold text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-white transition-colors cursor-pointer"
-                >
-                  <ArrowLeft className="h-4 w-4" />
-                  <span>Cancel</span>
-                </button>
-                <h2 className="text-lg font-bold text-slate-800 dark:text-slate-100 font-heading">Task & Quiz Builder Studio</h2>
-                {taskMode !== "manual" ? (
-                  <button
-                    type="button"
-                    onClick={() => handleOpenTaskPreview()}
-                    className="inline-flex items-center space-x-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-bold transition-all cursor-pointer shadow-xs"
-                    title="Preview Student View"
-                  >
-                    <Eye className="h-4 w-4 text-brand-600 dark:text-brand-400" />
-                    <span>Preview</span>
-                  </button>
-                ) : <div className="w-20" />}
-              </div>
-
-              {/* Core Information Card */}
-              <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-4 transition-colors">
-                <h3 className="text-xs font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">General Information & Grading Configuration</h3>
-
-                <div className="space-y-4">
-                  <div>
-                    <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1.5">Task Title *</label>
-                    <input
-                      type="text"
-                      value={taskTitle}
-                      onChange={(e) => setTaskTitle(e.target.value)}
-                      placeholder="e.g., Written Work #1 — Short Essay on World Geography"
-                      className="w-full text-sm font-medium border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-2.5 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:border-brand-500 transition-colors"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1.5">
-                      {taskMode === "manual" ? "Activity Date (Optional)" : "Due Date *"}
-                    </label>
-                    <input
-                      type="date"
-                      value={taskDueDate}
-                      onChange={(e) => setTaskDueDate(e.target.value)}
-                      className="w-full text-sm font-medium border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-2.5 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:border-brand-500 transition-colors cursor-pointer"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1.5">Grading Term *</label>
-                    <select
-                      value={taskQuarter}
-                      onChange={(e) => setTaskQuarter(e.target.value)}
-                      className="w-full text-sm font-medium border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-2.5 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:border-brand-500 transition-colors cursor-pointer"
-                    >
-                      {TRIMESTER_TERM_LABELS.map((lbl) => (
-                        <option key={lbl} value={lbl}>
-                          {lbl}{lbl === activeTermLabel ? " (Current)" : ""}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1.5">Grading Category *</label>
-                    <select
-                      value={taskCategory}
-                      onChange={(e) => setTaskCategory(e.target.value)}
-                      className="w-full text-sm font-medium border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-2.5 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:border-brand-500 transition-colors cursor-pointer"
-                    >
-                      <option value="Written Task">Written Task</option>
-                      <option value="Performance Task">Performance Task</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1.5">Instructions / Description</label>
-                    <textarea
-                      rows={3}
-                      value={taskDescription}
-                      onChange={(e) => setTaskDescription(e.target.value)}
-                      placeholder="Provide clear guidelines, submission expectations, or instructions for the students..."
-                      className="w-full text-sm font-medium border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-2.5 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:border-brand-500 transition-colors placeholder:text-slate-400"
-                    />
-                  </div>
-
-                  {taskMode !== "manual" && (
-                    <div className="pt-2 space-y-2.5 border-t border-slate-100 dark:border-slate-800">
-                      <div className="space-y-2">
-                        <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-                          Reference Files (Optional)
-                        </label>
-                        <SmartMediaPicker
-                          variant="dropzone"
-                          multiple
-                          accept={TEACHER_REFERENCE_ACCEPT_ATTR}
-                          disabled={taskReferenceFiles.length >= MAX_TASK_REFERENCE_FILES}
-                          isBusy={uploadingTaskRefFiles}
-                          uploadLabel="Attach Reference"
-                          countLabel={`${taskReferenceFiles.length}/${MAX_TASK_REFERENCE_FILES}`}
-                          allowCamera
-                          allowImageSearch
-                          allowPasteUrl
-                          onFilesSelected={handleUploadTaskReferenceFiles}
-                          onImageUrlSelected={handleImportTaskReferenceImageUrl}
-                        />
                       </div>
 
-                      {taskReferenceFiles.length > 0 && (
-                        <div className="space-y-1.5">
-                          {taskReferenceFiles.map((f, fIdx) => (
-                            <div
-                              key={f.key || f.url || fIdx}
-                              className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs"
+                      {/* Compact 2-Row Setup Grid */}
+                      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 shadow-xs space-y-4">
+                        {/* Row 1: Title */}
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1.5">
+                            Assignment Title *
+                          </label>
+                          <input
+                            type="text"
+                            value={taskTitle}
+                            onChange={(e) => setTaskTitle(e.target.value)}
+                            placeholder="e.g., Written Work #1 — Short Essay on World Geography"
+                            className="w-full text-sm font-medium border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-2.5 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:border-brand-500 transition-colors"
+                          />
+                        </div>
+
+                        {/* Row 2: Due Date | Grading Term | Grading Category */}
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1.5">
+                              {taskMode === "manual" ? "Activity Date (Optional)" : "Due Date *"}
+                            </label>
+                            <input
+                              type="date"
+                              value={taskDueDate}
+                              onChange={(e) => setTaskDueDate(e.target.value)}
+                              className="w-full text-sm font-medium border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2.5 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:border-brand-500 transition-colors cursor-pointer"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1.5">
+                              Grading Term *
+                            </label>
+                            <select
+                              value={taskQuarter}
+                              onChange={(e) => setTaskQuarter(e.target.value)}
+                              className="w-full text-sm font-medium border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2.5 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:border-brand-500 transition-colors cursor-pointer"
                             >
-                              <div className="flex items-center space-x-2 min-w-0">
-                                <FileText className="h-4 w-4 text-indigo-500 shrink-0" />
-                                <span className="font-bold text-slate-700 dark:text-slate-200 truncate">
-                                  {f.name || `Reference ${fIdx + 1}`}
-                                </span>
-                                {f.size && (
-                                  <span className="text-[10px] text-slate-400 shrink-0">
-                                    ({formatFileSize(f.size)})
-                                  </span>
-                                )}
-                              </div>
-                              <div className="flex items-center space-x-2 shrink-0">
-                                <a
-                                  href={isDocxAttachment(f) ? `${f.url}?download=1` : f.url}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="text-[11px] font-bold text-brand-600 dark:text-brand-400 hover:underline"
-                                >
-                                  {isDocxAttachment(f) ? "Download" : "Open"}
-                                </a>
+                              {TRIMESTER_TERM_LABELS.map((lbl) => (
+                                <option key={lbl} value={lbl}>
+                                  {lbl}{lbl === activeTermLabel ? " (Current)" : ""}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1.5">
+                              Grading Category *
+                            </label>
+                            <select
+                              value={taskCategory}
+                              onChange={(e) => setTaskCategory(e.target.value)}
+                              className="w-full text-sm font-medium border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2.5 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:border-brand-500 transition-colors cursor-pointer"
+                            >
+                              <option value="Written Task">Written Task</option>
+                              <option value="Performance Task">Performance Task</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        {/* Row 3 (External Link): External URL + Max Points */}
+                        {taskMode === "external" && (
+                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 pt-1">
+                            <div className="sm:col-span-8">
+                              <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1.5">
+                                External Resource URL *
+                              </label>
+                              <input
+                                type="url"
+                                value={taskExternalUrl}
+                                onChange={(e) => setTaskExternalUrl(e.target.value)}
+                                placeholder="https://docs.google.com/forms/d/e/.../viewform"
+                                className="w-full text-sm font-medium border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-2.5 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:border-brand-500 transition-colors"
+                              />
+                            </div>
+                            <div className="sm:col-span-4">
+                              <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1.5">
+                                Max Points *
+                              </label>
+                              <input
+                                type="number"
+                                min="1"
+                                value={taskMaxScore}
+                                onChange={(e) => setTaskMaxScore(parseInt(e.target.value) || 50)}
+                                className="w-full text-sm font-medium border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-2.5 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:border-brand-500 transition-colors"
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Row 3 (Manual Score): Max Points + Optional Notes Toggle */}
+                        {taskMode === "manual" && (
+                          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pt-1">
+                            <div className="sm:w-52">
+                              <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1.5">
+                                Max Points *
+                              </label>
+                              <input
+                                type="number"
+                                min="1"
+                                value={taskMaxScore}
+                                onChange={(e) => setTaskMaxScore(parseInt(e.target.value) || "")}
+                                placeholder="e.g. 20"
+                                className="w-full text-sm font-medium border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-2.5 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:border-brand-500 transition-colors"
+                              />
+                            </div>
+
+                            {!showManualOptionalFields && !taskDescription.trim() && (
+                              <button
+                                type="button"
+                                onClick={() => setShowManualOptionalFields(true)}
+                                className="inline-flex items-center gap-1.5 text-xs font-semibold text-brand-600 dark:text-brand-400 hover:underline cursor-pointer pb-2"
+                              >
+                                <Plus className="h-3.5 w-3.5" />
+                                <span>Add optional notes</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
+
+                        {/* Instructions / Description */}
+                        {(taskMode !== "manual" || showManualOptionalFields || taskDescription.trim().length > 0) && (
+                          <div>
+                            <div className="flex items-center justify-between mb-1.5">
+                              <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                                Instructions / Notes (Optional)
+                              </label>
+                              {taskMode === "manual" && !taskDescription.trim() && (
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    cleanupRemovedBuilderMedia([f]);
-                                    setTaskReferenceFiles((prev) => prev.filter((_, idx) => idx !== fIdx));
-                                  }}
-                                  className="p-1 text-slate-400 hover:text-red-500 cursor-pointer"
-                                  title="Remove reference file"
+                                  onClick={() => setShowManualOptionalFields(false)}
+                                  className="text-[11px] font-semibold text-slate-400 hover:text-slate-600 cursor-pointer"
                                 >
-                                  <X className="h-3.5 w-3.5" />
+                                  Hide notes
                                 </button>
-                              </div>
+                              )}
                             </div>
-                          ))}
-                        </div>
-                      )}
+                            <textarea
+                              rows={2}
+                              value={taskDescription}
+                              onChange={(e) => setTaskDescription(e.target.value)}
+                              placeholder="Provide clear guidelines or instructions for students..."
+                              className="w-full text-sm font-medium border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-2.5 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:border-brand-500 transition-colors placeholder:text-slate-400"
+                            />
+                          </div>
+                        )}
+
+                        {/* Reference Files (External & In-App) with Labeled Pill Controls */}
+                        {taskMode !== "manual" && (
+                          <div className="pt-2 space-y-2.5 border-t border-slate-100 dark:border-slate-800">
+                            <div className="space-y-2">
+                              <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                                Reference Files (Optional)
+                              </label>
+                              <SmartMediaPicker
+                                variant="dropzone"
+                                showLabels
+                                multiple
+                                accept={TEACHER_REFERENCE_ACCEPT_ATTR}
+                                disabled={taskReferenceFiles.length >= MAX_TASK_REFERENCE_FILES}
+                                isBusy={uploadingTaskRefFiles}
+                                uploadLabel="Attach Reference"
+                                countLabel={`${taskReferenceFiles.length}/${MAX_TASK_REFERENCE_FILES}`}
+                                allowCamera
+                                allowImageSearch
+                                allowPasteUrl
+                                onFilesSelected={handleUploadTaskReferenceFiles}
+                                onImageUrlSelected={handleImportTaskReferenceImageUrl}
+                              />
+                            </div>
+
+                            {taskReferenceFiles.length > 0 && (
+                              <div className="space-y-1.5">
+                                {taskReferenceFiles.map((f, fIdx) => (
+                                  <div
+                                    key={f.key || f.url || fIdx}
+                                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs"
+                                  >
+                                    <div className="flex items-center space-x-2 min-w-0">
+                                      <FileText className="h-4 w-4 text-indigo-500 shrink-0" />
+                                      <span className="font-bold text-slate-700 dark:text-slate-200 truncate">
+                                        {f.name || `Reference ${fIdx + 1}`}
+                                      </span>
+                                      {f.size && (
+                                        <span className="text-[10px] text-slate-400 shrink-0">
+                                          ({formatFileSize(f.size)})
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="flex items-center space-x-2 shrink-0">
+                                      <a
+                                        href={isDocxAttachment(f) ? `${f.url}?download=1` : f.url}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="text-[11px] font-bold text-brand-600 dark:text-brand-400 hover:underline"
+                                      >
+                                        {isDocxAttachment(f) ? "Download" : "Open"}
+                                      </a>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          cleanupRemovedBuilderMedia([f]);
+                                          setTaskReferenceFiles((prev) => prev.filter((_, idx) => idx !== fIdx));
+                                        }}
+                                        className="p-1 text-slate-400 hover:text-red-500 cursor-pointer"
+                                        title="Remove reference file"
+                                      >
+                                        <X className="h-3.5 w-3.5" />
+                                      </button>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {taskMode === "inApp" && (
+                          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex justify-end">
+                            <button
+                              type="button"
+                              onClick={() => setTaskBuilderStep("builder")}
+                              className="inline-flex items-center gap-2 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:opacity-90 px-4 py-2.5 text-xs font-bold transition-opacity cursor-pointer"
+                            >
+                              <span>Continue to Quiz Builder</span>
+                              <ArrowRight className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     </div>
                   )}
-                </div>
-              </div>
 
-              {/* Task Mode Selector */}
-              <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-4 transition-colors">
-                <h3 className="text-xs font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">Select Task Mode</h3>
-
-                <div className="grid grid-cols-1 gap-3">
-                  <div
-                    onClick={() => setTaskMode("external")}
-                    className={`p-4 rounded-2xl border-2 transition-all cursor-pointer flex items-start space-x-3 ${taskMode === "external"
-                        ? "border-brand-500 bg-brand-50/40 dark:bg-brand-900/30"
-                        : "border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 bg-white dark:bg-slate-800/50"
-                      }`}
-                  >
-                    <input
-                      type="radio"
-                      name="taskMode"
-                      checked={taskMode === "external"}
-                      onChange={() => setTaskMode("external")}
-                      className="mt-1 accent-brand-600 cursor-pointer"
-                    />
-                    <div>
-                      <div className="flex items-center space-x-1.5 font-bold text-sm text-slate-800 dark:text-slate-100">
-                        <ExternalLink className="h-4 w-4 text-brand-600 dark:text-brand-400" />
-                        <span>External Link (Google Forms / Docs)</span>
-                      </div>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-                        Link out to a Google Form, Google Docs, or external learning resource with a fixed maximum point score.
-                      </p>
-                    </div>
-                  </div>
-
-                  <div
-                    onClick={() => setTaskMode("inApp")}
-                    className={`p-4 rounded-2xl border-2 transition-all cursor-pointer flex items-start space-x-3 ${taskMode === "inApp"
-                        ? "border-brand-500 bg-brand-50/40 dark:bg-brand-900/30"
-                        : "border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 bg-white dark:bg-slate-800/50"
-                      }`}
-                  >
-                    <input
-                      type="radio"
-                      name="taskMode"
-                      checked={taskMode === "inApp"}
-                      onChange={() => setTaskMode("inApp")}
-                      className="mt-1 accent-brand-600 cursor-pointer"
-                    />
-                    <div>
-                      <div className="flex items-center space-x-1.5 font-bold text-sm text-slate-800 dark:text-slate-100">
-                        <ListChecks className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-                        <span>In-App Quiz / Worksheet</span>
-                      </div>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-                        Build an interactive in-app quiz with Multiple Choice, Identification, Matching Activity, File Uploads, or Essays.
-                      </p>
-                    </div>
-                  </div>
-
-                  <div
-                    onClick={() => setTaskMode("manual")}
-                    className={`p-4 rounded-2xl border-2 transition-all cursor-pointer flex items-start space-x-3 ${taskMode === "manual"
-                        ? "border-brand-500 bg-brand-50/40 dark:bg-brand-900/30"
-                        : "border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 bg-white dark:bg-slate-800/50"
-                      }`}
-                  >
-                    <input
-                      type="radio"
-                      name="taskMode"
-                      checked={taskMode === "manual"}
-                      onChange={() => setTaskMode("manual")}
-                      className="mt-1 accent-brand-600 cursor-pointer"
-                    />
-                    <div>
-                      <div className="flex items-center space-x-1.5 font-bold text-sm text-slate-800 dark:text-slate-100">
-                        <FileSpreadsheet className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
-                        <span>Manual Score (Classroom / Offline Activity)</span>
-                      </div>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-                        Record scores directly for seatwork, recitations, paper quizzes, or offline performance tasks without creating online questions.
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Conditional UI: External Link Mode */}
-                {taskMode === "external" && (
-                  <div className="pt-2 space-y-4 animate-fade-in border-t border-slate-100 dark:border-slate-800">
-                    <div className="space-y-4">
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1.5">External Resource URL *</label>
-                        <input
-                          type="url"
-                          value={taskExternalUrl}
-                          onChange={(e) => setTaskExternalUrl(e.target.value)}
-                          placeholder="https://docs.google.com/forms/d/e/.../viewform"
-                          className="w-full text-sm font-medium border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-2.5 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:border-brand-500 transition-colors"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1.5">Max Point Score *</label>
-                        <input
-                          type="number"
-                          min="1"
-                          value={taskMaxScore}
-                          onChange={(e) => setTaskMaxScore(parseInt(e.target.value) || 50)}
-                          className="w-full text-sm font-medium border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-2.5 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:border-brand-500 transition-colors"
-                        />
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* Conditional UI: Manual Score Mode */}
-                {taskMode === "manual" && (
-                  <div className="pt-2 space-y-4 animate-fade-in border-t border-slate-100 dark:border-slate-800">
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1.5">Max Point Score *</label>
-                      <input
-                        type="number"
-                        min="1"
-                        value={taskMaxScore}
-                        onChange={(e) => setTaskMaxScore(parseInt(e.target.value) || "")}
-                        placeholder="e.g. 20"
-                        className="w-full text-sm font-medium border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-2.5 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:border-brand-500 transition-colors"
-                      />
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Conditional UI: In-App Quiz Mode */}
-              {taskMode === "inApp" && (
-                <div className="flex flex-col md:flex-row gap-6 items-start relative animate-fade-in">
-                  {/* Left Main Column: Questions & Blocks List */}
-                  <div className="flex-1 space-y-4 w-full">
-                    {taskQuestions.length === 0 ? (
-                      <div className="py-12 text-center space-y-2 bg-white dark:bg-slate-900 border border-dashed border-slate-200 dark:border-slate-700 rounded-2xl">
-                        <ListChecks className="h-10 w-10 text-slate-300 dark:text-slate-600 mx-auto" />
-                        <p className="text-sm font-bold text-slate-600 dark:text-slate-300">No questions or blocks added yet</p>
-                        <p className="text-xs text-slate-400">Use the builder tools on the right to add questions, section headers, or text blocks.</p>
-                      </div>
-                    ) : (
-                      <div className="space-y-4">
-                        {taskQuestions.map((q, idx) => {
-                          if (q.type === "section") {
-                            const isActive = activeTaskQuestionId === q.id;
-                            return (
-                              <div
-                                key={q.id}
-                                onClick={() => setActiveTaskQuestionId(q.id)}
-                                className={`bg-indigo-50/60 dark:bg-indigo-950/40 border-2 rounded-2xl p-5 shadow-sm space-y-3 transition-all cursor-pointer ${
-                                  isActive
-                                    ? "border-indigo-500 border-l-[6px] border-l-indigo-600 shadow-md ring-2 ring-indigo-500/20"
-                                    : "border-indigo-200 dark:border-indigo-800 border-l-[6px] border-l-transparent hover:border-indigo-300"
-                                }`}
+                  {/* Step 2: Distraction-Free In-App Quiz Builder */}
+                  {taskMode === "inApp" && taskBuilderStep === "builder" && (
+                    <div className="flex flex-col lg:flex-row gap-6 items-start relative animate-fade-in">
+                      {/* Left Main Column: Questions & Content Blocks */}
+                      <div className="flex-1 space-y-4 w-full min-w-0">
+                        {taskQuestions.length === 0 ? (
+                          <div className="py-12 px-6 text-center space-y-4 bg-white dark:bg-slate-900 border border-dashed border-slate-200 dark:border-slate-700 rounded-2xl">
+                            <div className="space-y-1.5">
+                              <ListChecks className="h-10 w-10 text-slate-300 dark:text-slate-600 mx-auto" />
+                              <p className="text-sm font-bold text-slate-700 dark:text-slate-200">
+                                Start building your quiz
+                              </p>
+                              <p className="text-xs text-slate-500 dark:text-slate-400">
+                                Pick a quick starter below or choose a block from Builder Tools.
+                              </p>
+                            </div>
+                            <div className="flex flex-wrap items-center justify-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => addTaskQuestion("multipleChoice")}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold shadow-2xs transition-colors cursor-pointer"
                               >
-                                <div className="flex items-center justify-between">
-                                  <div className="flex items-center space-x-2">
-                                    <FolderPlus className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
-                                    <span className="text-xs font-black uppercase text-indigo-700 dark:text-indigo-300 tracking-wider">
-                                      Section Header Block
-                                    </span>
-                                  </div>
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      deleteTaskQuestion(q.id);
-                                    }}
-                                    className="p-1.5 rounded-lg border border-indigo-200 dark:border-indigo-800 text-indigo-400 hover:text-red-500 transition-colors cursor-pointer"
+                                <Plus className="h-3.5 w-3.5" />
+                                <span>Add Question</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => addTaskQuestion("image")}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold transition-colors cursor-pointer"
+                              >
+                                <ImageIcon className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
+                                <span>Add Image</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => addTaskQuestion("section")}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold transition-colors cursor-pointer"
+                              >
+                                <FolderPlus className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                                <span>Add Section</span>
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="space-y-4">
+                            {taskQuestions.map((q, idx) => {
+                              if (q.type === "section") {
+                                const isActive = activeTaskQuestionId === q.id;
+                                return (
+                                  <div
+                                    key={q.id}
+                                    onClick={() => setActiveTaskQuestionId(q.id)}
+                                    className={`bg-indigo-50/60 dark:bg-indigo-950/40 border-2 rounded-2xl p-5 shadow-sm space-y-3 transition-all cursor-pointer ${
+                                      isActive
+                                        ? "border-indigo-500 border-l-[6px] border-l-indigo-600 shadow-md ring-2 ring-indigo-500/20"
+                                        : "border-indigo-200 dark:border-indigo-800 border-l-[6px] border-l-transparent hover:border-indigo-300"
+                                    }`}
                                   >
-                                    <Trash2 className="h-3.5 w-3.5" />
-                                  </button>
-                                </div>
+                                    <div className="flex items-center justify-between">
+                                      <div className="flex items-center space-x-2">
+                                        <FolderPlus className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                                        <span className="text-xs font-black uppercase text-indigo-700 dark:text-indigo-300 tracking-wider">
+                                          Section Header Block
+                                        </span>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          deleteTaskQuestion(q.id);
+                                        }}
+                                        className="p-1.5 rounded-lg border border-indigo-200 dark:border-indigo-800 text-indigo-400 hover:text-red-500 transition-colors cursor-pointer"
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" />
+                                      </button>
+                                    </div>
 
-                                <div>
-                                  <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">Section Title *</label>
-                                  <input
-                                    type="text"
-                                    value={q.title || ""}
-                                    onChange={(e) => updateTaskQuestion(q.id, "title", e.target.value)}
-                                    placeholder="e.g., Section 2: Reading Comprehension"
-                                    className="w-full text-base font-bold border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-2 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:border-indigo-500 font-heading"
-                                  />
-                                </div>
-
-                                <div>
-                                  <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">Description (Optional)</label>
-                                  <input
-                                    type="text"
-                                    value={q.description || ""}
-                                    onChange={(e) => updateTaskQuestion(q.id, "description", e.target.value)}
-                                    placeholder="Instructions for this specific section..."
-                                    className="w-full text-xs font-medium border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-2 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:border-indigo-500"
-                                  />
-                                </div>
-                              </div>
-                            );
-                          }
-
-                          if (q.type === "info") {
-                            const isActive = activeTaskQuestionId === q.id;
-                            return (
-                              <div
-                                key={q.id}
-                                data-question-id={q.id}
-                                onClick={() => setActiveTaskQuestionId(q.id)}
-                                className={`bg-white dark:bg-slate-900 border rounded-2xl p-5 md:p-6 transition-all cursor-pointer relative gforms-title-desc-card ${
-                                  isActive
-                                    ? "border-slate-200 dark:border-slate-700 border-l-[6px] border-l-[#4285f4] dark:border-l-blue-500 shadow-md ring-1 ring-blue-500/10"
-                                    : "border-slate-200 dark:border-slate-800 border-l-[6px] border-l-transparent shadow-sm hover:border-slate-300 dark:hover:border-slate-700"
-                                }`}
-                              >
-                                {/* Google Forms Centered Drag Handle Dots */}
-                                <div className="flex justify-center -mt-2 mb-2">
-                                  <div className="text-slate-300 dark:text-slate-600 hover:text-slate-400 transition-colors cursor-grab">
-                                    <GripHorizontal className="h-5 w-5" />
-                                  </div>
-                                </div>
-
-                                {/* Top Row: Title Field + Right Action Icons */}
-                                <div className="flex items-start justify-between gap-3 mb-1">
-                                  {/* Google Forms Filled Title Input */}
-                                  <div className="flex-1 min-w-0">
-                                    <div className="bg-[#f0f4f9] dark:bg-slate-800/80 hover:bg-[#e9eef6] dark:hover:bg-slate-800 focus-within:bg-[#edf2f8] dark:focus-within:bg-slate-800 rounded-t-md border-b-2 border-slate-700 dark:border-slate-300 focus-within:border-[#1a73e8] dark:focus-within:border-blue-400 px-4 py-2.5 transition-all">
+                                    <div>
+                                      <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">Section Title *</label>
                                       <input
                                         type="text"
                                         value={q.title || ""}
                                         onChange={(e) => updateTaskQuestion(q.id, "title", e.target.value)}
-                                        onFocus={() => setActiveTaskQuestionId(q.id)}
-                                        placeholder="Untitled Title"
-                                        className="w-full bg-transparent text-slate-900 dark:text-slate-100 font-normal text-base outline-none placeholder:text-slate-500 dark:placeholder:text-slate-400"
+                                        placeholder="e.g., Section 2: Reading Comprehension"
+                                        className="w-full text-base font-bold border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-2 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:border-indigo-500 font-heading"
+                                      />
+                                    </div>
+
+                                    <div>
+                                      <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">Description (Optional)</label>
+                                      <input
+                                        type="text"
+                                        value={q.description || ""}
+                                        onChange={(e) => updateTaskQuestion(q.id, "description", e.target.value)}
+                                        placeholder="Instructions for this specific section..."
+                                        className="w-full text-xs font-medium border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-2 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:border-indigo-500"
                                       />
                                     </div>
                                   </div>
+                                );
+                              }
 
-                                  {/* Google Forms Action Buttons: Duplicate & Delete */}
-                                  <div className="flex items-center space-x-1 shrink-0 mt-1">
-                                    <button
-                                      type="button"
-                                      title="Duplicate"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        duplicateTaskQuestion(q.id);
-                                      }}
-                                      className="p-2 text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
-                                    >
-                                      <Copy className="h-5 w-5" />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      title="Delete"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        deleteTaskQuestion(q.id);
-                                      }}
-                                      className="p-2 text-slate-500 dark:text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors cursor-pointer"
-                                    >
-                                      <Trash2 className="h-5 w-5" />
-                                    </button>
+                              if (q.type === "info") {
+                                const isActive = activeTaskQuestionId === q.id;
+                                return (
+                                  <div
+                                    key={q.id}
+                                    data-question-id={q.id}
+                                    onClick={() => setActiveTaskQuestionId(q.id)}
+                                    className={`bg-white dark:bg-slate-900 border rounded-2xl p-5 md:p-6 transition-all cursor-pointer relative gforms-title-desc-card ${
+                                      isActive
+                                        ? "border-slate-200 dark:border-slate-700 border-l-[6px] border-l-[#4285f4] dark:border-l-blue-500 shadow-md ring-1 ring-blue-500/10"
+                                        : "border-slate-200 dark:border-slate-800 border-l-[6px] border-l-transparent shadow-sm hover:border-slate-300 dark:hover:border-slate-700"
+                                    }`}
+                                  >
+                                    {/* Google Forms Centered Drag Handle Dots */}
+                                    <div className="flex justify-center -mt-2 mb-2">
+                                      <div className="text-slate-300 dark:text-slate-600 hover:text-slate-400 transition-colors cursor-grab">
+                                        <GripHorizontal className="h-5 w-5" />
+                                      </div>
+                                    </div>
+
+                                    {/* Top Row: Title Field + Right Action Icons */}
+                                    <div className="flex items-start justify-between gap-3 mb-1">
+                                      <div className="flex-1 min-w-0">
+                                        <div className="bg-[#f0f4f9] dark:bg-slate-800/80 hover:bg-[#e9eef6] dark:hover:bg-slate-800 focus-within:bg-[#edf2f8] dark:focus-within:bg-slate-800 rounded-t-md border-b-2 border-slate-700 dark:border-slate-300 focus-within:border-[#1a73e8] dark:focus-within:border-blue-400 px-4 py-2.5 transition-all">
+                                          <input
+                                            type="text"
+                                            value={q.title || ""}
+                                            onChange={(e) => updateTaskQuestion(q.id, "title", e.target.value)}
+                                            onFocus={() => setActiveTaskQuestionId(q.id)}
+                                            placeholder="Untitled Title"
+                                            className="w-full bg-transparent text-slate-900 dark:text-slate-100 font-normal text-base outline-none placeholder:text-slate-500 dark:placeholder:text-slate-400"
+                                          />
+                                        </div>
+                                      </div>
+
+                                      <div className="flex items-center space-x-1 shrink-0 mt-1">
+                                        <button
+                                          type="button"
+                                          title="Duplicate"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            duplicateTaskQuestion(q.id);
+                                          }}
+                                          className="p-2 text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+                                        >
+                                          <Copy className="h-5 w-5" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          title="Delete"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            deleteTaskQuestion(q.id);
+                                          }}
+                                          className="p-2 text-slate-500 dark:text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors cursor-pointer"
+                                        >
+                                          <Trash2 className="h-5 w-5" />
+                                        </button>
+                                      </div>
+                                    </div>
+
+                                    {/* Rich-Text Quill Description Area */}
+                                    <div className="gforms-title-desc-quill">
+                                      <ReactQuill
+                                        ref={(el) => {
+                                          if (el) addQuillCustomMatchers(el.getEditor());
+                                        }}
+                                        theme="snow"
+                                        value={q.content || ""}
+                                        onChange={(val) => updateTaskQuestion(q.id, "content", val)}
+                                        modules={infoQuillModules}
+                                        placeholder="Description (optional)"
+                                        className="text-slate-800 dark:text-slate-100"
+                                      />
+                                    </div>
                                   </div>
-                                </div>
+                                );
+                              }
 
-                                {/* Rich-Text Quill Description Area */}
-                                <div className="gforms-title-desc-quill">
-                                  <ReactQuill
-                                    ref={(el) => {
-                                      if (el) addQuillCustomMatchers(el.getEditor());
+                              if (q.type === "image") {
+                                const isActive = activeTaskQuestionId === q.id;
+                                const { containerClass, imgClass } = getImageBlockSizeClasses(q.imageSize);
+                                return (
+                                  <div
+                                    key={q.id}
+                                    data-question-id={q.id}
+                                    onClick={() => setActiveTaskQuestionId(q.id)}
+                                    onPaste={(e) => {
+                                      if (e.defaultPrevented) return;
+                                      const items = Array.from(e.clipboardData?.items || []);
+                                      const imgItem = items.find(
+                                        (it) => it.kind === "file" && it.type.startsWith("image/")
+                                      );
+                                      const file = imgItem?.getAsFile();
+                                      if (file) {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                        handleUploadQuestionImageFile(q.id, file);
+                                      }
                                     }}
-                                    theme="snow"
-                                    value={q.content || ""}
-                                    onChange={(val) => updateTaskQuestion(q.id, "content", val)}
-                                    modules={infoQuillModules}
-                                    placeholder="Description (optional)"
-                                    className="text-slate-800 dark:text-slate-100"
-                                  />
-                                </div>
-                              </div>
-                            );
-                          }
+                                    className={`bg-white dark:bg-slate-900 border rounded-2xl p-5 space-y-4 transition-all cursor-pointer ${
+                                      isActive
+                                        ? "border-sky-500 border-l-[6px] border-l-sky-600 dark:border-l-sky-500 shadow-md ring-2 ring-sky-500/15"
+                                        : "border-slate-200 dark:border-slate-800 border-l-[6px] border-l-transparent shadow-xs hover:border-slate-300 dark:hover:border-slate-700"
+                                    }`}
+                                  >
+                                    {/* Image Block Header */}
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <div className="flex items-center gap-2">
+                                        <span className="h-7 w-7 rounded-lg bg-sky-50 dark:bg-sky-900/30 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+                                          <ImageIcon className="h-4 w-4" />
+                                        </span>
+                                        <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                                          Image / Diagram
+                                        </span>
+                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
+                                          Unscored
+                                        </span>
+                                      </div>
 
-                          const currentNumber = taskQuestions.slice(0, idx + 1).filter(item => !['section', 'info'].includes(item.type)).length;
-                          const typeInfo = questionTypeLabels[q.type] || { label: q.type, color: "slate" };
-                          const isActive = activeTaskQuestionId === q.id;
+                                      <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                                        <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                                          {IMAGE_BLOCK_SIZE_OPTIONS.map((opt) => {
+                                            const activeSize = (q.imageSize || "medium") === opt.value;
+                                            return (
+                                              <button
+                                                key={opt.value}
+                                                type="button"
+                                                onClick={() => updateTaskQuestion(q.id, "imageSize", opt.value)}
+                                                className={`px-2 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                                                  activeSize
+                                                    ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs"
+                                                    : "text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
+                                                }`}
+                                              >
+                                                {opt.label}
+                                              </button>
+                                            );
+                                          })}
+                                        </div>
 
-                          return (
-                            <div
-                              key={q.id}
-                              onClick={() => setActiveTaskQuestionId(q.id)}
-                              className={`bg-white dark:bg-slate-900 border rounded-2xl p-5 space-y-4 transition-all cursor-pointer ${
-                                isActive
-                                  ? "border-brand-500 border-l-[6px] border-l-brand-600 dark:border-l-brand-500 shadow-md ring-2 ring-brand-500/20"
-                                  : "border-slate-100 dark:border-slate-800 border-l-[6px] border-l-transparent shadow-sm hover:border-slate-200 dark:hover:border-slate-700"
-                              }`}
-                            >
-                              {/* Question Header */}
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <div className="flex items-center space-x-2.5 min-w-0">
-                                  <span className="flex items-center justify-center h-7 w-7 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-black text-slate-600 dark:text-slate-300 shrink-0">
-                                    {currentNumber}
-                                  </span>
-                                  <span className="inline-flex px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase tracking-wider bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 whitespace-nowrap">
-                                    {typeInfo.label}
-                                  </span>
-                                </div>
-                                <div className="flex items-center gap-2 shrink-0">
-                                  {!['section', 'info'].includes(q.type) && (
+                                        <button
+                                          type="button"
+                                          title="Duplicate"
+                                          onClick={() => duplicateTaskQuestion(q.id)}
+                                          className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors cursor-pointer"
+                                        >
+                                          <Copy className="h-3.5 w-3.5" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          title="Delete"
+                                          onClick={() => deleteTaskQuestion(q.id)}
+                                          className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-red-500 hover:border-red-200 transition-colors cursor-pointer"
+                                        >
+                                          <Trash2 className="h-3.5 w-3.5" />
+                                        </button>
+                                      </div>
+                                    </div>
+
+                                    {/* Image Upload / Preview */}
+                                    {!q.imageUrl ? (
+                                      <div onClick={(e) => e.stopPropagation()}>
+                                        <SmartMediaPicker
+                                          variant="dropzone"
+                                          showLabels
+                                          accept="image/*"
+                                          disabled={false}
+                                          isBusy={uploadingQuestionImageId === q.id}
+                                          uploadLabel="Upload or Paste Image"
+                                          helperText="Drop an image here or press Ctrl+V to paste a screenshot"
+                                          allowCamera
+                                          allowImageSearch
+                                          allowPasteUrl
+                                          onFilesSelected={(files) => handleUploadQuestionImageFile(q.id, files[0])}
+                                          onImageUrlSelected={(url, name) => handleImportQuestionImageUrl(q.id, url, name)}
+                                        />
+                                      </div>
+                                    ) : (
+                                      <div className="space-y-2.5" onClick={(e) => e.stopPropagation()}>
+                                        <div className={`${containerClass} rounded-2xl p-2 bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 flex justify-center`}>
+                                          <img
+                                            src={q.imageUrl}
+                                            alt={q.caption || q.imageName || "Diagram"}
+                                            className={`${imgClass} rounded-xl`}
+                                          />
+                                        </div>
+                                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                                          <SmartMediaPicker
+                                            variant="compact"
+                                            accept="image/*"
+                                            disabled={false}
+                                            isBusy={uploadingQuestionImageId === q.id}
+                                            uploadLabel="Replace Image"
+                                            allowCamera
+                                            allowImageSearch
+                                            allowPasteUrl
+                                            onFilesSelected={(files) => handleUploadQuestionImageFile(q.id, files[0])}
+                                            onImageUrlSelected={(url, name) => handleImportQuestionImageUrl(q.id, url, name)}
+                                          />
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              cleanupRemovedBuilderMedia([q.imageUrl]);
+                                              updateTaskQuestion(q.id, "imageUrl", "");
+                                              updateTaskQuestion(q.id, "imageName", "");
+                                            }}
+                                            className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500 hover:text-red-500 transition-colors cursor-pointer"
+                                          >
+                                            <X className="h-3.5 w-3.5" />
+                                            <span>Remove image</span>
+                                          </button>
+                                        </div>
+                                      </div>
+                                    )}
+
+                                    {/* Optional Caption / Prompt */}
                                     <div onClick={(e) => e.stopPropagation()}>
-                                      <SmartMediaPicker
-                                        variant="compact"
-                                        accept="image/*"
-                                        disabled={false}
-                                        isBusy={uploadingQuestionImageId === q.id}
-                                        uploadLabel={q.imageUrl ? "Change Image" : "Add Image"}
-                                        allowCamera
-                                        allowImageSearch
-                                        allowPasteUrl
-                                        onFilesSelected={(files) => handleUploadQuestionImageFile(q.id, files[0])}
-                                        onImageUrlSelected={(url, name) => handleImportQuestionImageUrl(q.id, url, name)}
+                                      <label className="block text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider mb-1">
+                                        Caption / Prompt (Optional)
+                                      </label>
+                                      <input
+                                        type="text"
+                                        value={q.caption || ""}
+                                        onChange={(e) => updateTaskQuestion(q.id, "caption", e.target.value)}
+                                        placeholder="e.g., Study the map above to answer Questions 3–5"
+                                        className="w-full text-xs font-medium border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:border-sky-500 transition-colors"
                                       />
                                     </div>
-                                  )}
-                                  {!['section', 'info'].includes(q.type) && (
+                                  </div>
+                                );
+                              }
+
+                              const currentNumber = taskQuestions.slice(0, idx + 1).filter(item => !isNonGradedBlock(item)).length;
+                              const typeInfo = questionTypeLabels[q.type] || { label: q.type, color: "slate" };
+                              const isActive = activeTaskQuestionId === q.id;
+
+                              return (
+                                <div
+                                  key={q.id}
+                                  onClick={() => setActiveTaskQuestionId(q.id)}
+                                  className={`bg-white dark:bg-slate-900 border rounded-2xl p-5 space-y-4 transition-all cursor-pointer ${
+                                    isActive
+                                      ? "border-brand-500 border-l-[6px] border-l-brand-600 dark:border-l-brand-500 shadow-md ring-2 ring-brand-500/20"
+                                      : "border-slate-100 dark:border-slate-800 border-l-[6px] border-l-transparent shadow-sm hover:border-slate-200 dark:hover:border-slate-700"
+                                  }`}
+                                >
+                                  {/* Question Header */}
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex items-center space-x-2.5 min-w-0">
+                                      <span className="flex items-center justify-center h-7 w-7 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-black text-slate-600 dark:text-slate-300 shrink-0">
+                                        {currentNumber}
+                                      </span>
+                                      <span className="inline-flex px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase tracking-wider bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 whitespace-nowrap">
+                                        {typeInfo.label}
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center gap-2 shrink-0">
+                                      {!isNonGradedBlock(q) && (
+                                        <div onClick={(e) => e.stopPropagation()}>
+                                          <SmartMediaPicker
+                                            variant="compact"
+                                            accept="image/*"
+                                            disabled={false}
+                                            isBusy={uploadingQuestionImageId === q.id}
+                                            uploadLabel={q.imageUrl ? "Change Image" : "Add Image"}
+                                            allowCamera
+                                            allowImageSearch
+                                            allowPasteUrl
+                                            onFilesSelected={(files) => handleUploadQuestionImageFile(q.id, files[0])}
+                                            onImageUrlSelected={(url, name) => handleImportQuestionImageUrl(q.id, url, name)}
+                                          />
+                                        </div>
+                                      )}
+                                      {!isNonGradedBlock(q) && (
                                     <div className="flex items-center space-x-1.5">
                                       <label className="text-[10px] font-bold text-slate-400 uppercase">PTS</label>
                                       <input
@@ -7391,65 +8317,142 @@ export default function ClassDashboard() {
                             </div>
                           );
                         })}
-                      </div>
-                    )}
-                  </div>
 
-                  {/* Right Column: Sticky Floating Builder Toolbar */}
-                  <div className="md:sticky md:top-24 w-full md:w-56 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-lg space-y-3 shrink-0 z-30">
-                    <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
-                      <div className="flex items-center space-x-1.5">
-                        <Sparkles className="h-4 w-4 text-brand-600 dark:text-brand-400" />
-                        <span className="text-xs font-black text-slate-800 dark:text-slate-100 uppercase tracking-wider font-heading">
-                          Builder Tools
-                        </span>
+                            {/* Inline Quick-Add Strip */}
+                            <div className="flex flex-wrap items-center justify-center gap-2 p-3 rounded-2xl border border-dashed border-slate-200 dark:border-slate-700 bg-white/70 dark:bg-slate-900/60">
+                              <button
+                                type="button"
+                                onClick={() => addTaskQuestion("multipleChoice")}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-brand-300 text-xs font-bold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+                              >
+                                <Plus className="h-3.5 w-3.5 text-brand-600 dark:text-brand-400" />
+                                <span>Add Question</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => addTaskQuestion("image")}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-sky-300 text-xs font-bold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+                              >
+                                <ImageIcon className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
+                                <span>Add Image</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => addTaskQuestion("section")}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-indigo-300 text-xs font-bold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+                              >
+                                <FolderPlus className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                                <span>Add Section</span>
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Right Column: Calm Sticky Grouped Builder Tools */}
+                      <div className="lg:sticky lg:top-20 w-full lg:w-60 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm space-y-4 shrink-0 z-20">
+                        <div className="flex items-center justify-between pb-2.5 border-b border-slate-100 dark:border-slate-800">
+                          <div className="flex items-center space-x-1.5">
+                            <Sparkles className="h-4 w-4 text-brand-600 dark:text-brand-400" />
+                            <span className="text-xs font-black text-slate-800 dark:text-slate-100 uppercase tracking-wider font-heading">
+                              Builder Tools
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <div className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider px-1">
+                            Questions
+                          </div>
+                          <div className="flex flex-col gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => addTaskQuestion("multipleChoice")}
+                              className="inline-flex items-center space-x-2.5 px-3 py-2 rounded-xl bg-white dark:bg-slate-800/60 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold transition-colors cursor-pointer w-full text-left"
+                            >
+                              <Plus className="h-3.5 w-3.5 text-brand-600 dark:text-brand-400 shrink-0" />
+                              <span>Multiple Choice</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => addTaskQuestion("checkboxes")}
+                              className="inline-flex items-center space-x-2.5 px-3 py-2 rounded-xl bg-white dark:bg-slate-800/60 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold transition-colors cursor-pointer w-full text-left"
+                            >
+                              <CheckSquare className="h-3.5 w-3.5 text-purple-600 dark:text-purple-400 shrink-0" />
+                              <span>Checkboxes</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => addTaskQuestion("identification")}
+                              className="inline-flex items-center space-x-2.5 px-3 py-2 rounded-xl bg-white dark:bg-slate-800/60 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold transition-colors cursor-pointer w-full text-left"
+                            >
+                              <Plus className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
+                              <span>Identification</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => addTaskQuestion("matching")}
+                              className="inline-flex items-center space-x-2.5 px-3 py-2 rounded-xl bg-white dark:bg-slate-800/60 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold transition-colors cursor-pointer w-full text-left"
+                            >
+                              <Plus className="h-3.5 w-3.5 text-amber-700 dark:text-amber-400 shrink-0" />
+                              <span>Matching Activity</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => addTaskQuestion("essay")}
+                              className="inline-flex items-center space-x-2.5 px-3 py-2 rounded-xl bg-white dark:bg-slate-800/60 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold transition-colors cursor-pointer w-full text-left"
+                            >
+                              <Plus className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                              <span>Essay</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => addTaskQuestion("fileUpload")}
+                              className="inline-flex items-center space-x-2.5 px-3 py-2 rounded-xl bg-white dark:bg-slate-800/60 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold transition-colors cursor-pointer w-full text-left"
+                            >
+                              <Paperclip className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                              <span>File / Link Upload</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
+                          <div className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider px-1">
+                            Content Blocks
+                          </div>
+                          <div className="flex flex-col gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => addTaskQuestion("section")}
+                              className="inline-flex items-center space-x-2.5 px-3 py-2 rounded-xl bg-white dark:bg-slate-800/60 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold transition-colors cursor-pointer w-full text-left"
+                            >
+                              <FolderPlus className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                              <span>Section Header</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => addTaskQuestion("info")}
+                              className="inline-flex items-center space-x-2.5 px-3 py-2 rounded-xl bg-white dark:bg-slate-800/60 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold transition-colors cursor-pointer w-full text-left"
+                            >
+                              <Type className="h-3.5 w-3.5 text-slate-600 dark:text-slate-300 shrink-0" />
+                              <span>Text / Reading Passage</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => addTaskQuestion("image")}
+                              className="inline-flex items-center space-x-2.5 px-3 py-2 rounded-xl bg-white dark:bg-slate-800/60 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold transition-colors cursor-pointer w-full text-left"
+                            >
+                              <ImageIcon className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                              <span>Image / Diagram</span>
+                            </button>
+                          </div>
+                        </div>
                       </div>
                     </div>
-
-                    <div className="flex flex-col gap-2">
-                      <button onClick={() => addTaskQuestion("multipleChoice")} className="inline-flex items-center space-x-2 px-3 py-2 rounded-xl bg-brand-50 dark:bg-brand-900/30 text-brand-700 dark:text-brand-300 border border-brand-100 dark:border-brand-800 text-xs font-bold hover:bg-brand-100 transition-colors cursor-pointer w-full">
-                        <Plus className="h-3.5 w-3.5" /><span>Multiple Choice</span>
-                      </button>
-                      <button onClick={() => addTaskQuestion("checkboxes")} className="inline-flex items-center space-x-2 px-3 py-2 rounded-xl bg-purple-50 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300 border border-purple-100 dark:border-purple-800 text-xs font-bold hover:bg-purple-100 transition-colors cursor-pointer w-full">
-                        <CheckSquare className="h-3.5 w-3.5" /><span>Checkboxes</span>
-                      </button>
-                      <button onClick={() => addTaskQuestion("identification")} className="inline-flex items-center space-x-2 px-3 py-2 rounded-xl bg-teal-50 dark:bg-teal-900/30 text-teal-700 dark:text-teal-300 border border-teal-100 dark:border-teal-800 text-xs font-bold hover:bg-teal-100 transition-colors cursor-pointer w-full">
-                        <Plus className="h-3.5 w-3.5" /><span>Identification</span>
-                      </button>
-                      <button onClick={() => addTaskQuestion("matching")} className="inline-flex items-center space-x-2 px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 border border-amber-100 dark:border-amber-800 text-xs font-bold hover:bg-amber-100 transition-colors cursor-pointer w-full">
-                        <Plus className="h-3.5 w-3.5" /><span>Matching Activity</span>
-                      </button>
-                      <button onClick={() => addTaskQuestion("essay")} className="inline-flex items-center space-x-2 px-3 py-2 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300 border border-indigo-100 dark:border-indigo-800 text-xs font-bold hover:bg-indigo-100 transition-colors cursor-pointer w-full">
-                        <Plus className="h-3.5 w-3.5" /><span>Essay</span>
-                      </button>
-                      <button onClick={() => addTaskQuestion("fileUpload")} className="inline-flex items-center space-x-2 px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 border border-emerald-100 dark:border-emerald-800 text-xs font-bold hover:bg-emerald-100 transition-colors cursor-pointer w-full">
-                        <Paperclip className="h-3.5 w-3.5" /><span>File / Link Upload</span>
-                      </button>
-
-                      <div className="border-t border-slate-100 dark:border-slate-800 my-1" />
-
-                      <button onClick={() => addTaskQuestion("section")} className="inline-flex items-center space-x-2 px-3 py-2 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300 border border-indigo-100 dark:border-indigo-800 text-xs font-bold hover:bg-indigo-100 transition-colors cursor-pointer w-full">
-                        <FolderPlus className="h-3.5 w-3.5" /><span>Add Section</span>
-                      </button>
-                      <button onClick={() => addTaskQuestion("info")} className="inline-flex items-center space-x-2 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-bold hover:bg-slate-200 transition-colors cursor-pointer w-full">
-                        <Type className="h-3.5 w-3.5" /><span>Add Text Block</span>
-                      </button>
-                    </div>
-                  </div>
+                  )}
                 </div>
-              )}
-
-              {/* Publish Action Button */}
-              <div className="flex justify-end pt-4 border-t border-slate-100 dark:border-slate-800">
-                <button
-                  onClick={handlePublishTask}
-                  className="inline-flex items-center space-x-2 rounded-xl bg-brand-600 hover:bg-brand-700 text-white px-6 py-3 text-sm font-bold shadow-lg transition-all cursor-pointer"
-                >
-                  <Sparkles className="h-4 w-4" />
-                  <span>{editingTaskId ? "Save Changes" : taskMode === "manual" ? "Save & Input Scores" : "Publish Task / Quiz"}</span>
-                </button>
-              </div>
-            </div>
+              );
+            })()
           )}
         </div>
       )}
@@ -8358,6 +9361,10 @@ export default function ClassDashboard() {
           )}
         </div>
       )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* ── External Link Task Grade Entry Modal ── */}
       {isGradingExternalTaskModalOpen && selectedExternalTaskSub && (
@@ -8550,6 +9557,34 @@ export default function ClassDashboard() {
                     );
                   }
 
+                  if (q.type === "image") {
+                    const { containerClass, imgClass } = getImageBlockSizeClasses(q.imageSize);
+                    return (
+                      <div key={q.id || idx} className="p-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 space-y-3">
+                        <div className="flex items-center space-x-2 text-slate-500 dark:text-slate-400 text-xs font-bold uppercase tracking-wider">
+                          <ImageIcon className="h-4 w-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                          <span>Image / Diagram</span>
+                        </div>
+                        {q.imageUrl ? (
+                          <div className={`${containerClass} flex justify-center`}>
+                            <img
+                              src={q.imageUrl}
+                              alt={q.caption || q.imageName || "Diagram"}
+                              className={`${imgClass} rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800`}
+                            />
+                          </div>
+                        ) : (
+                          <p className="text-xs italic text-slate-400">No image uploaded.</p>
+                        )}
+                        {q.caption && (
+                          <p className="text-xs text-slate-600 dark:text-slate-300 text-center whitespace-pre-line">
+                            {q.caption}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  }
+
                   const currentNumber = questionCounter++;
                   const pts = Number(q.points) || 1;
                   const promptHtml = q.prompt || q.text || "";
@@ -8566,7 +9601,7 @@ export default function ClassDashboard() {
                             dangerouslySetInnerHTML={{ __html: promptHtml || `Question ${currentNumber}` }} 
                           />
                         </div>
-                        {!['section', 'info'].includes(q.type) && (
+                        {!isNonGradedBlock(q) && (
                           <span className="text-[10px] font-bold text-slate-400 uppercase bg-slate-100 dark:bg-slate-800 px-2.5 py-1 rounded-lg shrink-0">
                             Max: {pts} pts
                           </span>

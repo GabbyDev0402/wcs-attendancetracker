@@ -24,7 +24,7 @@ export default function RichTextDisplay({
 
   return (
     <div className={`whitespace-pre-wrap break-words leading-relaxed ${fontClass} ${className}`}>
-      {content}
+      {String(content).replace(/&nbsp;|\u00a0/gi, " ")}
     </div>
   );
 }

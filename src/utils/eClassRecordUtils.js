@@ -12,6 +12,7 @@ import {
 } from "./academicCalendar.js";
 import { computeWeightedDiaryScore50 } from "./diaryGradingUtils.js";
 import { computeWeightedVocabScore50 } from "./vocabGradingUtils.js";
+import { isNonGradedBlock } from "./taskStudioUtils.js";
 
 export const TRIMESTER_KEYS = ["TERM 1", "TERM 2", "TERM 3"];
 
@@ -237,7 +238,7 @@ function getExamMaxScore(exam, fallback = 50) {
   if (Number.isNaN(mScore) || mScore <= 0) {
     if (Array.isArray(exam?.questions) && exam.questions.length > 0) {
       mScore = exam.questions.reduce(
-        (sum, q) => (["section", "info"].includes(q.type) ? sum : sum + (Number(q.points) || 0)),
+        (sum, q) => (isNonGradedBlock(q) ? sum : sum + (Number(q.points) || 0)),
         0
       );
     } else {

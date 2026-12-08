@@ -5,7 +5,7 @@ import { toast, confirmDialog } from "../context/FeedbackContext";
 import { db } from "../firebase/config";
 import { collection, query, where, getDocs, doc, getDoc, setDoc, updateDoc, deleteDoc } from "firebase/firestore";
 import { cachedQuery, invalidateCache } from "../utils/firestoreCache";
-import { formatStudentName, formatTime12Hour, formatDaysShort } from "../utils/helpers";
+import { formatStudentName, formatDisplayName, formatTime12Hour, formatDaysShort } from "../utils/helpers";
 import { isMediaWorkerConfigured, uploadMediaToR2, importImageUrlToR2, deleteMediaFromR2 } from "../utils/mediaUploadService";
 import { extractFilesFromClipboardData } from "../utils/imageSearchUtils";
 import {
@@ -657,7 +657,7 @@ export default function StudentDashboard() {
   return (
     <div className="space-y-6 animate-fade-in">
       {/* Compact Student Header Strip + Summary Metrics + Today's To-Do */}
-      <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 sm:p-6 shadow-sm border border-slate-200/80 dark:border-slate-800 space-y-5 transition-colors">
+      <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 sm:p-6 shadow-xs border border-slate-200 dark:border-slate-800 space-y-5 transition-colors">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           {/* Avatar + Welcome */}
           <div className="flex items-center space-x-3.5">
@@ -695,7 +695,7 @@ export default function StudentDashboard() {
                 <span>Student Portal</span>
               </div>
               <h1 className="text-xl sm:text-2xl font-black font-heading tracking-tight text-slate-900 dark:text-white">
-                Hi, {user?.name || user?.internationalName || "Student"}!
+                Hi, {formatDisplayName(user?.name || user?.internationalName) || "Student"}!
               </h1>
             </div>
           </div>
@@ -703,16 +703,16 @@ export default function StudentDashboard() {
           {/* Right Strip: Compact Info Pills + Refresh */}
           <div className="flex flex-wrap items-center gap-2.5">
             {/* Student ID & PIN Pill */}
-            <div className="flex items-center space-x-2.5 bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/70 px-3 py-2 rounded-2xl text-xs">
+            <div className="flex items-center space-x-2.5 bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700/70 px-3 py-2 rounded-2xl text-xs">
               <div>
-                <div className="text-[9px] font-bold uppercase tracking-wider text-slate-400">Student ID</div>
-                <div className="font-mono font-extrabold text-brand-600 dark:text-brand-300">{user?.studentCode || "—"}</div>
+                <div className="text-[9px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Student ID</div>
+                <div className="font-mono font-extrabold text-brand-700 dark:text-brand-300">{user?.studentCode || "—"}</div>
               </div>
               <span className="h-6 w-px bg-slate-200 dark:bg-slate-700" />
               <div className="flex items-center space-x-1">
                 <div>
-                  <div className="text-[9px] font-bold uppercase tracking-wider text-slate-400">PIN</div>
-                  <div className="font-mono font-bold text-amber-600 dark:text-amber-400 tracking-wider">
+                  <div className="text-[9px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">PIN</div>
+                  <div className="font-mono font-bold text-amber-700 dark:text-amber-400 tracking-wider">
                     {showPin ? user?.defaultPin || "••••" : "••••"}
                   </div>
                 </div>
@@ -720,7 +720,7 @@ export default function StudentDashboard() {
                   type="button"
                   onClick={() => setShowPin((p) => !p)}
                   aria-label={showPin ? "Hide PIN" : "Show PIN"}
-                  className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                  className="p-1 rounded-lg text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer"
                 >
                   {showPin ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                 </button>
@@ -728,8 +728,8 @@ export default function StudentDashboard() {
             </div>
 
             {/* Grade & Community Pill */}
-            <div className="flex items-center space-x-2 bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/70 px-3 py-2 rounded-2xl text-xs">
-              <GraduationCap className="h-4 w-4 text-teal-600 dark:text-teal-400 shrink-0" />
+            <div className="flex items-center space-x-2 bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700/70 px-3 py-2 rounded-2xl text-xs">
+              <GraduationCap className="h-4 w-4 text-teal-700 dark:text-teal-400 shrink-0" />
               <div>
                 <div className="font-bold text-slate-800 dark:text-slate-100 leading-tight">
                   {user?.gradeLevel || user?.grade || "Grade"}
@@ -742,16 +742,16 @@ export default function StudentDashboard() {
 
             {/* Compact Attendance Pill */}
             <div
-              className="flex items-center space-x-2.5 bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/70 px-3 py-2 rounded-2xl text-xs"
+              className="flex items-center space-x-2.5 bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700/70 px-3 py-2 rounded-2xl text-xs"
               title={`Present ${attendanceStats.present} • Late ${attendanceStats.late} • Excused ${attendanceStats.excused} • Absent ${attendanceStats.absent}`}
             >
               <div>
                 <div className="flex items-center space-x-1.5">
-                  <span className="text-[9px] font-bold uppercase tracking-wider text-slate-400">Attendance</span>
+                  <span className="text-[9px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Attendance</span>
                   <button
                     type="button"
                     onClick={() => setAttendanceScope((prev) => (prev === "TERM" ? "ALL" : "TERM"))}
-                    className="text-[9px] font-extrabold text-brand-600 dark:text-brand-400 hover:underline cursor-pointer"
+                    className="text-[9px] font-extrabold text-brand-700 dark:text-brand-400 hover:underline cursor-pointer"
                     title="Switch between current term and full year"
                   >
                     {attendanceScope === "TERM" ? activeTermLabel : "All Year"}
@@ -759,16 +759,16 @@ export default function StudentDashboard() {
                 </div>
                 <div className="flex items-center space-x-2">
                   <span className="font-black text-slate-900 dark:text-white">{attendanceStats.averageScore}%</span>
-                  <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold">
+                  <span className="text-[10px] text-emerald-700 dark:text-emerald-400 font-bold">
                     {attendanceStats.present}P
                   </span>
                   {attendanceStats.late > 0 && (
-                    <span className="text-[10px] text-amber-600 dark:text-amber-400 font-bold">
+                    <span className="text-[10px] text-amber-700 dark:text-amber-400 font-bold">
                       {attendanceStats.late}L
                     </span>
                   )}
                   {attendanceStats.absent > 0 && (
-                    <span className="text-[10px] text-rose-600 dark:text-rose-400 font-bold">
+                    <span className="text-[10px] text-rose-700 dark:text-rose-400 font-bold">
                       {attendanceStats.absent}A
                     </span>
                   )}

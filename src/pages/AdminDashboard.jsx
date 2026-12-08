@@ -7,7 +7,7 @@ import { useAuth } from "../context/AuthContext";
 import { toast, confirmDialog } from "../context/FeedbackContext";
 import AdminLessonPlansTab from "../components/AdminLessonPlansTab";
 import AdminAttendanceReportsTab from "../components/AdminAttendanceReportsTab";
-import { formatStudentName, formatScheduleString } from "../utils/helpers";
+import { formatStudentName, formatDisplayName, formatScheduleString } from "../utils/helpers";
 import {
   DEFAULT_ACADEMIC_CALENDAR,
   TRIMESTER_TERM_LABELS,
@@ -401,21 +401,35 @@ const ESL_ADDED_SUBJECTS = [
   }
 ];
 
+const VALID_ADMIN_TABS = ["teachers", "students", "compliance", "academic", "lesson-plans", "attendance"];
+
 export default function AdminDashboard() {
   const { user } = useAuth();
   const [teachers, setTeachers] = useState([]);
   const [students, setStudents] = useState([]);
   const [stats, setStats] = useState({ totalTeachers: 0, totalClasses: 0, totalStudents: 0, unassignedStudents: 0 });
-  
-  // Dashboard Tab State ("teachers" | "students" | "compliance" | "academic" | "lesson-plans")
-  const [activeTab, setActiveTab] = useState("teachers");
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  // Dashboard Tab State synced with ?tab= URL query param (Sidebar-driven)
+  const urlTabParam = searchParams.get("tab");
+  const [activeTab, setActiveTab] = useState(() =>
+    VALID_ADMIN_TABS.includes(urlTabParam) ? urlTabParam : "teachers"
+  );
   const [pendingLessonPlansCount, setPendingLessonPlansCount] = useState(0);
+
+  useEffect(() => {
+    const nextTab = searchParams.get("tab");
+    if (nextTab && VALID_ADMIN_TABS.includes(nextTab)) {
+      setActiveTab(nextTab);
+    } else if (!nextTab) {
+      setActiveTab("teachers");
+    }
+  }, [searchParams]);
 
   // Academic Term Calendar State (Admin configurable in settings/academic_calendar)
   const todayStr = getTodayManilaYmd();
   const [academicCalendar, setAcademicCalendar] = useState(DEFAULT_ACADEMIC_CALENDAR);
   const activeTermLabel = getActiveTermLabel(academicCalendar, todayStr);
-  const [searchParams, setSearchParams] = useSearchParams();
   const academicCalendarRef = useRef(academicCalendar);
   academicCalendarRef.current = academicCalendar;
   const [isTermCalendarModalOpen, setIsTermCalendarModalOpen] = useState(false);
@@ -992,6 +1006,31 @@ export default function AdminDashboard() {
       badgeText
     };
   };
+
+  const totalPendingCompliance = teachers.reduce(
+    (acc, t) => acc + computeTeacherCompliance(t).totalPending,
+    0
+  );
+
+  useEffect(() => {
+    window.dispatchEvent(
+      new CustomEvent("wsi:admin-sidebar-badges", {
+        detail: {
+          teachers: teachers.length,
+          students: students.length,
+          compliance: totalPendingCompliance,
+          academic: academicExamSubs.length,
+          lessonPlans: pendingLessonPlansCount
+        }
+      })
+    );
+  }, [
+    teachers.length,
+    students.length,
+    totalPendingCompliance,
+    academicExamSubs.length,
+    pendingLessonPlansCount
+  ]);
 
   // Provision Teacher Modal Form State
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -3051,50 +3090,50 @@ export default function AdminDashboard() {
 
       {/* Metric overview cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5 print:hidden">
-        <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-2xl p-5 shadow-sm flex items-center space-x-4 transition-colors">
-          <div className="p-3 bg-brand-50 dark:bg-brand-900/30 text-brand-600 dark:text-brand-400 rounded-xl transition-colors">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-xs flex items-center space-x-4 transition-colors">
+          <div className="p-3 bg-brand-50 dark:bg-brand-900/30 text-brand-700 dark:text-brand-400 rounded-xl transition-colors">
             <Users className="h-5 w-5" />
           </div>
           <div>
-            <span className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider transition-colors">Teachers</span>
+            <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider transition-colors">Teachers</span>
             <h3 className="text-xl font-bold text-slate-800 dark:text-slate-100 mt-0.5 transition-colors">{stats.totalTeachers}</h3>
           </div>
         </div>
 
-        <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-2xl p-5 shadow-sm flex items-center space-x-4 transition-colors">
-          <div className="p-3 bg-teal-50 dark:bg-teal-900/30 text-teal-600 dark:text-teal-400 rounded-xl transition-colors">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-xs flex items-center space-x-4 transition-colors">
+          <div className="p-3 bg-teal-50 dark:bg-teal-900/30 text-teal-700 dark:text-teal-400 rounded-xl transition-colors">
             <BookOpen className="h-5 w-5" />
           </div>
           <div>
-            <span className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider transition-colors">Classes</span>
+            <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider transition-colors">Classes</span>
             <h3 className="text-xl font-bold text-slate-800 dark:text-slate-100 mt-0.5 transition-colors">{stats.totalClasses}</h3>
           </div>
         </div>
 
-        <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-2xl p-5 shadow-sm flex items-center space-x-4 transition-colors">
-          <div className="p-3 bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 rounded-xl transition-colors">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-xs flex items-center space-x-4 transition-colors">
+          <div className="p-3 bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 rounded-xl transition-colors">
             <UserCheck className="h-5 w-5" />
           </div>
           <div>
-            <span className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider transition-colors">Students</span>
+            <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider transition-colors">Students</span>
             <h3 className="text-xl font-bold text-slate-800 dark:text-slate-100 mt-0.5 transition-colors">{stats.totalStudents}</h3>
           </div>
         </div>
 
-        <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-2xl p-5 shadow-sm flex items-center justify-between transition-colors">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-xs flex items-center justify-between transition-colors">
           <div className="flex items-center space-x-4">
-            <div className="p-3 bg-red-50 dark:bg-red-900/30 text-red-600 dark:text-red-400 rounded-xl transition-colors">
+            <div className="p-3 bg-red-50 dark:bg-red-900/30 text-red-700 dark:text-red-400 rounded-xl transition-colors">
               <AlertCircle className="h-5 w-5" />
             </div>
             <div>
-              <span className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider transition-colors">Unassigned</span>
+              <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider transition-colors">Unassigned</span>
               <h3 className="text-xl font-bold text-slate-800 dark:text-slate-100 mt-0.5 transition-colors">{stats.unassignedStudents}</h3>
             </div>
           </div>
           {stats.unassignedStudents > 0 && (
             <button
               onClick={() => setIsUnassignedModalOpen(true)}
-              className="text-xs font-bold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-900/30 hover:bg-red-100 dark:hover:bg-red-900/50 border border-red-100 dark:border-red-800/50 px-3 py-1.5 rounded-xl transition-all cursor-pointer shadow-xs"
+              className="text-xs font-bold text-red-700 dark:text-red-400 bg-red-50 dark:bg-red-900/30 hover:bg-red-100 dark:hover:bg-red-900/50 border border-red-200 dark:border-red-800/50 px-3 py-1.5 rounded-xl transition-all cursor-pointer shadow-xs"
             >
               Reassign
             </button>
@@ -3102,108 +3141,12 @@ export default function AdminDashboard() {
         </div>
       </div>
 
-      {/* Tab Switcher */}
-      <div className="flex border-b border-slate-200 dark:border-slate-800 space-x-6 overflow-x-auto whitespace-nowrap [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden transition-colors print:hidden">
-        <button
-          onClick={() => setActiveTab("teachers")}
-          className={`pb-3 text-sm font-bold flex items-center space-x-2 border-b-2 transition-all cursor-pointer ${
-            activeTab === "teachers"
-              ? "border-brand-600 dark:border-brand-400 text-brand-600 dark:text-brand-400"
-              : "border-transparent text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
-          }`}
-        >
-          <Users className="h-4 w-4" />
-          <span>Teachers</span>
-          <span className="text-xs bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-full text-slate-600 dark:text-slate-300 font-extrabold">
-            {teachers.length}
-          </span>
-        </button>
-
-        <button
-          onClick={() => setActiveTab("students")}
-          className={`pb-3 text-sm font-bold flex items-center space-x-2 border-b-2 transition-all cursor-pointer ${
-            activeTab === "students"
-              ? "border-brand-600 dark:border-brand-400 text-brand-600 dark:text-brand-400"
-              : "border-transparent text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
-          }`}
-        >
-          <GraduationCap className="h-4 w-4" />
-          <span>Students</span>
-          <span className="text-xs bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-full text-slate-600 dark:text-slate-300 font-extrabold">
-            {students.length}
-          </span>
-        </button>
-
-        <button
-          onClick={() => setActiveTab("compliance")}
-          className={`pb-3 text-sm font-bold flex items-center space-x-2 border-b-2 transition-all cursor-pointer ${
-            activeTab === "compliance"
-              ? "border-brand-600 dark:border-brand-400 text-brand-600 dark:text-brand-400"
-              : "border-transparent text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
-          }`}
-        >
-          <ShieldAlert className="h-4 w-4" />
-          <span>Compliance</span>
-          {teachers.reduce((acc, t) => acc + computeTeacherCompliance(t).totalPending, 0) > 0 && (
-            <span className="text-xs bg-amber-500 text-white px-2 py-0.5 rounded-full font-black">
-              {teachers.reduce((acc, t) => acc + computeTeacherCompliance(t).totalPending, 0)}
-            </span>
-          )}
-        </button>
-
-        <button
-          onClick={() => setActiveTab("academic")}
-          className={`pb-3 text-sm font-bold flex items-center space-x-2 border-b-2 transition-all cursor-pointer ${
-            activeTab === "academic"
-              ? "border-brand-600 dark:border-brand-400 text-brand-600 dark:text-brand-400"
-              : "border-transparent text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
-          }`}
-        >
-          <BookOpen className="h-4 w-4" />
-          <span>Exam Scores</span>
-          {academicExamSubs.length > 0 && (
-            <span className="text-xs bg-brand-100 dark:bg-brand-900/40 text-brand-700 dark:text-brand-300 px-2 py-0.5 rounded-full font-extrabold">
-              {academicExamSubs.length}
-            </span>
-          )}
-        </button>
-
-        <button
-          onClick={() => setActiveTab("lesson-plans")}
-          className={`pb-3 text-sm font-bold flex items-center space-x-2 border-b-2 transition-all cursor-pointer shrink-0 ${
-            activeTab === "lesson-plans"
-              ? "border-brand-600 dark:border-brand-400 text-brand-600 dark:text-brand-400"
-              : "border-transparent text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
-          }`}
-        >
-          <FileSpreadsheet className="h-4 w-4" />
-          <span>Lesson Plans</span>
-          {pendingLessonPlansCount > 0 && (
-            <span className="text-xs bg-blue-600 text-white px-2 py-0.5 rounded-full font-black">
-              {pendingLessonPlansCount}
-            </span>
-          )}
-        </button>
-
-        <button
-          onClick={() => setActiveTab("attendance")}
-          className={`pb-3 text-sm font-bold flex items-center space-x-2 border-b-2 transition-all cursor-pointer shrink-0 ${
-            activeTab === "attendance"
-              ? "border-brand-600 dark:border-brand-400 text-brand-600 dark:text-brand-400"
-              : "border-transparent text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
-          }`}
-        >
-          <BarChart3 className="h-4 w-4" />
-          <span>Attendance</span>
-        </button>
-      </div>
-
       {/* TAB 1: FACULTY DIRECTORY */}
       {activeTab === "teachers" && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden transition-colors animate-fade-in">
-          <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/20 dark:bg-slate-800/20 flex items-center justify-between transition-colors">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xs overflow-hidden transition-colors animate-fade-in">
+          <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/20 flex items-center justify-between transition-colors">
             <h2 className="text-base font-bold text-slate-800 dark:text-slate-100 font-heading transition-colors">Teachers</h2>
-            <span className="text-xs text-slate-400 dark:text-slate-500 font-semibold bg-white dark:bg-slate-800 px-2.5 py-1 rounded-lg border border-slate-100 dark:border-slate-700 transition-colors">
+            <span className="text-xs text-slate-500 dark:text-slate-400 font-semibold bg-white dark:bg-slate-800 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 transition-colors">
               {teachers.length} Active
             </span>
           </div>
@@ -3229,7 +3172,7 @@ export default function AdminDashboard() {
                             alt={teacher.name} 
                             className="h-9 w-9 rounded-full border border-slate-100 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 transition-colors"
                           />
-                          <span className="font-bold text-slate-800 dark:text-slate-200 transition-colors">{teacher.name}</span>
+                          <span className="font-bold text-slate-800 dark:text-slate-200 transition-colors">{formatDisplayName(teacher.name)}</span>
                         </div>
                       </td>
                       <td className="px-6 py-4 text-slate-500 dark:text-slate-400 transition-colors">{teacher.email}</td>
@@ -3591,7 +3534,7 @@ export default function AdminDashboard() {
                                 className="h-8 w-8 rounded-full border border-slate-200 dark:border-slate-700"
                               />
                               <div>
-                                <div className="font-bold text-slate-800 dark:text-slate-100">{teacher.name}</div>
+                                <div className="font-bold text-slate-800 dark:text-slate-100">{formatDisplayName(teacher.name)}</div>
                                 <div className="text-[10px] text-slate-400 font-mono">{teacher.email}</div>
                               </div>
                             </div>

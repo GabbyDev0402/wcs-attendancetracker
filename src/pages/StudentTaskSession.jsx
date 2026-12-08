@@ -10,6 +10,7 @@ import { DEFAULT_ACADEMIC_CALENDAR, getTodayManilaYmd } from "../utils/academicC
 import { loadAcademicCalendar } from "../utils/academicCalendarService";
 import { hasFileUploadAnswerContent } from "../utils/mediaUtils";
 import { isMatchingAnswerComplete, gradeMatchingQuestion } from "../utils/matchingUtils";
+import { isNonGradedBlock } from "../utils/taskStudioUtils";
 import { ArrowLeft, Lock, ExternalLink, CheckCircle, Calendar } from "lucide-react";
 import TaskStudentView from "../components/TaskStudentView";
 
@@ -130,7 +131,7 @@ export default function StudentTaskSession() {
 
     // 1. Validation for Required Questions
     for (const q of questions) {
-      if (q.type === "section" || q.type === "info") continue;
+      if (isNonGradedBlock(q)) continue;
       if (q.required) {
         const ans = studentAnswers[q.id];
         let isMissing = false;
@@ -178,7 +179,7 @@ export default function StudentTaskSession() {
       let hasSubjective = false;
 
       questions.forEach((q) => {
-        if (["section", "info"].includes(q.type)) return;
+        if (isNonGradedBlock(q)) return;
 
         const pts = Number(q.points) || 1;
         totalTaskPoints += pts;
