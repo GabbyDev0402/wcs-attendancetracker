@@ -12,6 +12,7 @@ import {
 import { db } from "../firebase/config";
 import { cachedQuery, invalidateCache } from "./firestoreCache";
 import { formatDisplayName, formatStudentName } from "./helpers";
+import { isAdminStatsEmpty, resolveCountWithFallback } from "./adminOverviewUtils";
 
 export const ADMIN_STATS_CACHE_KEY = "settings_admin_stats";
 export const ADMIN_PENDING_COUNTS_CACHE_KEY = "admin_pending_counts";
@@ -144,62 +145,134 @@ export async function recomputeAndSaveAdminStats({
 }
 
 /**
+ * Fetch and cache pending queue counts (Lesson Plans, Vocabs, Diaries) using server aggregation
+ * with automatic getDocs fallbacks so transient aggregation failures never stick at 0.
+ */
+export async function loadAdminPendingCounts(forceRefresh = false) {
+  return cachedQuery(
+    ADMIN_PENDING_COUNTS_CACHE_KEY,
+    async () => {
+      const [lpRes, vocabRes, diaryRes] = await Promise.all([
+        resolveCountWithFallback(
+          async () => {
+            const snap = await getCountFromServer(
+              query(collection(db, "lessonPlans"), where("status", "==", "submitted"))
+            );
+            return snap.data().count;
+          },
+          [
+            async () => {
+              const snap = await getDocs(
+                query(collection(db, "lessonPlans"), where("status", "==", "submitted"))
+              );
+              return snap.size;
+            },
+            async () => {
+              const snap = await getDocs(collection(db, "lessonPlans"));
+              return snap.docs.filter((d) => d.data()?.status === "submitted").length;
+            }
+          ]
+        ),
+        resolveCountWithFallback(
+          async () => {
+            const snap = await getCountFromServer(
+              query(collection(db, "vocab_submissions"), where("status", "==", "pending"))
+            );
+            return snap.data().count;
+          },
+          [
+            async () => {
+              const snap = await getDocs(
+                query(collection(db, "vocab_submissions"), where("status", "==", "pending"))
+              );
+              return snap.size;
+            }
+          ]
+        ),
+        resolveCountWithFallback(
+          async () => {
+            const snap = await getCountFromServer(
+              query(collection(db, "diaries"), where("status", "==", "pending"))
+            );
+            return snap.data().count;
+          },
+          [
+            async () => {
+              const snap = await getDocs(
+                query(collection(db, "diaries"), where("status", "==", "pending"))
+              );
+              return snap.size;
+            }
+          ]
+        )
+      ]);
+
+      if (!lpRes.succeeded && !vocabRes.succeeded && !diaryRes.succeeded) {
+        throw lpRes.error || vocabRes.error || diaryRes.error || new Error("Failed to load pending queue counts.");
+      }
+
+      return {
+        pendingLessonPlansCount: lpRes.count,
+        pendingVocabCount: vocabRes.count,
+        pendingDiaryCount: diaryRes.count
+      };
+    },
+    { ttlMs: ADMIN_CACHE_TTL_MS, forceRefresh }
+  );
+}
+
+/**
  * Load lightweight Admin Overview metrics:
- * - 1 read for settings/admin_stats (auto-bootstrapping from directory once if absent)
- * - 3 getCountFromServer() aggregation queries for pending Lesson Plans, Vocabs, and Diaries
+ * - settings/admin_stats (self-healing from directory if missing, unreadable, or all-zero)
+ * - Resilient pending queue counts for Lesson Plans, Vocabs, and Diaries
  */
 export async function loadAdminOverviewMetrics(forceRefresh = false, updatedBy = "") {
   let bootstrappedTeachers = null;
   let bootstrappedStudents = null;
 
-  const [stats, pendingCounts] = await Promise.all([
+  const [statsOutcome, pendingOutcome] = await Promise.allSettled([
     cachedQuery(
       ADMIN_STATS_CACHE_KEY,
       async () => {
-        const snap = await getDoc(doc(db, "settings", "admin_stats"));
-        if (snap.exists()) {
-          const d = snap.data() || {};
-          return {
-            totalTeachers: Number(d.totalTeachers || 0),
-            totalClasses: Number(d.totalClasses || 0),
-            totalStudents: Number(d.totalStudents || 0),
-            unassignedStudents: Number(d.unassignedStudents || 0)
-          };
+        try {
+          const snap = await getDoc(doc(db, "settings", "admin_stats"));
+          if (snap.exists()) {
+            const d = snap.data() || {};
+            const parsed = {
+              totalTeachers: Number(d.totalTeachers || 0),
+              totalClasses: Number(d.totalClasses || 0),
+              totalStudents: Number(d.totalStudents || 0),
+              unassignedStudents: Number(d.unassignedStudents || 0)
+            };
+            if (!isAdminStatsEmpty(parsed)) {
+              return parsed;
+            }
+          }
+        } catch (err) {
+          console.warn("Could not read settings/admin_stats, recomputing from directory:", err);
         }
-        const rebuilt = await recomputeAndSaveAdminStats({ updatedBy, forceFetch: false });
+
+        const rebuilt = await recomputeAndSaveAdminStats({ updatedBy, forceFetch: forceRefresh });
         bootstrappedTeachers = rebuilt.teachers;
         bootstrappedStudents = rebuilt.students;
         return rebuilt.stats;
       },
       { ttlMs: ADMIN_CACHE_TTL_MS, forceRefresh }
     ),
-    cachedQuery(
-      ADMIN_PENDING_COUNTS_CACHE_KEY,
-      async () => {
-        const [lpRes, vocabRes, diaryRes] = await Promise.allSettled([
-          getCountFromServer(
-            query(collection(db, "lessonPlans"), where("status", "==", "submitted"))
-          ),
-          getCountFromServer(
-            query(collection(db, "vocab_submissions"), where("status", "==", "pending"))
-          ),
-          getCountFromServer(
-            query(collection(db, "diaries"), where("status", "==", "pending"))
-          )
-        ]);
-
-        return {
-          pendingLessonPlansCount:
-            lpRes.status === "fulfilled" ? lpRes.value.data().count : 0,
-          pendingVocabCount:
-            vocabRes.status === "fulfilled" ? vocabRes.value.data().count : 0,
-          pendingDiaryCount:
-            diaryRes.status === "fulfilled" ? diaryRes.value.data().count : 0
-        };
-      },
-      { ttlMs: ADMIN_CACHE_TTL_MS, forceRefresh }
-    )
+    loadAdminPendingCounts(forceRefresh)
   ]);
+
+  const fallbackStats = {
+    totalTeachers: 0,
+    totalClasses: 0,
+    totalStudents: 0,
+    unassignedStudents: 0
+  };
+  const stats = statsOutcome.status === "fulfilled" ? statsOutcome.value : fallbackStats;
+  const pendingCounts =
+    pendingOutcome.status === "fulfilled"
+      ? pendingOutcome.value
+      : { pendingLessonPlansCount: 0, pendingVocabCount: 0, pendingDiaryCount: 0 };
 
   return {
     stats,

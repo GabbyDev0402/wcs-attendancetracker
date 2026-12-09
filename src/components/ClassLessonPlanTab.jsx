@@ -11,7 +11,9 @@ import {
   deleteDoc
 } from "firebase/firestore";
 import { toast, confirmDialog } from "../context/FeedbackContext";
-import { cachedQuery } from "../utils/firestoreCache";
+import { cachedQuery, invalidateCache } from "../utils/firestoreCache";
+import { formatDisplayName } from "../utils/helpers";
+import { DEFAULT_ACADEMIC_CALENDAR } from "../utils/academicCalendar";
 import {
   IB_LEARNER_PROFILES,
   LESSON_PLAN_FIELDS,
@@ -27,7 +29,13 @@ import {
   parseSmartPasteText,
   parseTSVGrid,
   countFilledSessions,
-  toggleLearnerProfile
+  toggleLearnerProfile,
+  isNoClassSession,
+  getSessionCompletionSummary,
+  formatLessonPlanUpdatedShort,
+  groupLessonPlansByMonth,
+  filterLessonPlansByTerm,
+  formatSavedPlanSessionsLabel
 } from "../utils/lessonPlanUtils";
 import {
   exportLessonPlanToExcel,
@@ -43,22 +51,78 @@ import {
   BookOpen,
   ChevronLeft,
   ChevronRight,
-  Calendar,
+  ChevronDown,
   Plus,
   Minus,
   LayoutGrid,
   Layers,
   Trash2,
   RotateCcw,
-  Info,
   X,
   MessageSquare,
-  Sparkles,
   CheckCircle2,
-  History
+  History,
+  Pencil,
+  RefreshCw,
+  Ban
 } from "lucide-react";
 
-export default function ClassLessonPlanTab({ classId, classInfo, user, initialWeek }) {
+/**
+ * Textarea that rests cleanly at its configured rows and auto-expands on focus up to 340px
+ * so teachers can read/edit full paragraphs without peeking through a narrow window.
+ */
+function LessonPlanTextarea({
+  value,
+  rows = 2,
+  disabled = false,
+  className = "",
+  onFocus,
+  onBlur,
+  ...rest
+}) {
+  const textareaRef = useRef(null);
+  const [isFocused, setIsFocused] = useState(false);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    if (!isFocused || disabled) {
+      el.style.height = "";
+      return;
+    }
+    el.style.height = "auto";
+    const restingMin = Math.max(48, (Number(rows) || 2) * 20 + 16);
+    const targetHeight = Math.min(Math.max(el.scrollHeight + 4, restingMin), 340);
+    el.style.height = `${targetHeight}px`;
+  }, [value, isFocused, disabled, rows]);
+
+  return (
+    <textarea
+      ref={textareaRef}
+      rows={rows}
+      value={value}
+      disabled={disabled}
+      onFocus={(e) => {
+        setIsFocused(true);
+        if (onFocus) onFocus(e);
+      }}
+      onBlur={(e) => {
+        setIsFocused(false);
+        if (onBlur) onBlur(e);
+      }}
+      className={`lesson-plan-textarea ${className}`}
+      {...rest}
+    />
+  );
+}
+
+export default function ClassLessonPlanTab({
+  classId,
+  classInfo,
+  user,
+  initialWeek,
+  academicCalendar = DEFAULT_ACADEMIC_CALENDAR
+}) {
   const currentMonday = useMemo(() => getMondayISO(new Date()), []);
   const nextMonday = useMemo(() => shiftWeekISO(currentMonday, 1), [currentMonday]);
   const initialWeekMonday = useMemo(
@@ -74,8 +138,10 @@ export default function ClassLessonPlanTab({ classId, classInfo, user, initialWe
   useEffect(() => {
     setSelectedWeekStart(initialWeekMonday);
   }, [initialWeekMonday]);
+
   const [existingDoc, setExistingDoc] = useState(null);
   const [savedHistory, setSavedHistory] = useState([]);
+  const [hasLoadedHistory, setHasLoadedHistory] = useState(false);
 
   const [isLoadingWeek, setIsLoadingWeek] = useState(false);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
@@ -85,6 +151,16 @@ export default function ClassLessonPlanTab({ classId, classInfo, user, initialWe
   const [isDirty, setIsDirty] = useState(false);
 
   const [viewMode, setViewMode] = useState("grid"); // "grid" | "cards"
+  const [isHeaderExpanded, setIsHeaderExpanded] = useState(false);
+
+  // Saved Weekly Plans Slide-Over Drawer State (lazy-loaded on demand)
+  const [showSavedDrawer, setShowSavedDrawer] = useState(false);
+  const [savedTermFilter, setSavedTermFilter] = useState("ALL"); // "ALL" | "TERM 2" | "TERM 1" | "TERM 3"
+  const [visibleSavedWeeksCount, setVisibleSavedWeeksCount] = useState(6);
+
+  // Export Dropdown State
+  const [showExportMenu, setShowExportMenu] = useState(false);
+  const exportMenuRef = useRef(null);
 
   // Smart Paste modal state
   const [showSmartPaste, setShowSmartPaste] = useState(false);
@@ -95,43 +171,100 @@ export default function ClassLessonPlanTab({ classId, classInfo, user, initialWe
   const [selectedExportIds, setSelectedExportIds] = useState([]);
   const [multiExportMode, setMultiExportMode] = useState("sheets");
 
+  const teacherId = user?.id;
+
+  // Reset per-class state when switching classrooms
+  useEffect(() => {
+    setSavedHistory([]);
+    setHasLoadedHistory(false);
+    setShowSavedDrawer(false);
+    setSavedTermFilter("ALL");
+    setVisibleSavedWeeksCount(6);
+    setShowExportMenu(false);
+    setIsHeaderExpanded(false);
+  }, [classId, teacherId]);
+
+  useEffect(() => {
+    setVisibleSavedWeeksCount(6);
+  }, [savedTermFilter, classId]);
+
+  // Close Export dropdown on outside click or Escape
+  useEffect(() => {
+    if (!showExportMenu) return;
+    const handleOutside = (e) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target)) {
+        setShowExportMenu(false);
+      }
+    };
+    const handleEsc = (e) => {
+      if (e.key === "Escape") setShowExportMenu(false);
+    };
+    document.addEventListener("mousedown", handleOutside);
+    document.addEventListener("keydown", handleEsc);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("keydown", handleEsc);
+    };
+  }, [showExportMenu]);
+
+  // Close Saved Plans drawer on Escape
+  useEffect(() => {
+    if (!showSavedDrawer) return;
+    const handleEsc = (e) => {
+      if (e.key === "Escape") setShowSavedDrawer(false);
+    };
+    document.addEventListener("keydown", handleEsc);
+    return () => document.removeEventListener("keydown", handleEsc);
+  }, [showSavedDrawer]);
+
   const smartPastePreview = useMemo(
     () => parseSmartPasteText(smartPasteRaw, plan.sessionCount),
     [smartPasteRaw, plan.sessionCount]
   );
 
-  // Load saved history for this teacher & class (single-field query to avoid composite indexes)
-  const loadSavedHistory = useCallback(async () => {
-    if (!user?.id || !classId) return;
-    setIsLoadingHistory(true);
-    try {
-      const q = query(collection(db, "lessonPlans"), where("teacherId", "==", user.id));
-      const snap = await getDocs(q);
-      const classPlans = snap.docs
-        .map((d) => ({ ...d.data(), id: d.id }))
-        .filter((p) => p.classId === classId)
-        .sort((a, b) => (b.weekStart || "").localeCompare(a.weekStart || ""));
-      setSavedHistory(classPlans);
-    } catch (err) {
-      console.error("Error loading lesson plan history:", err);
-      toast.error("Could not load saved lesson plans.");
-    } finally {
-      setIsLoadingHistory(false);
-    }
-  }, [user?.id, classId]);
+  // Lazy-load saved history for this teacher & class via cachedQuery (0 reads on initial tab mount)
+  const loadSavedHistory = useCallback(
+    async ({ forceRefresh = false } = {}) => {
+      if (!teacherId || !classId) return [];
+      setIsLoadingHistory(true);
+      try {
+        const allTeacherPlans = await cachedQuery(
+          `teacher_lesson_plans_${teacherId}`,
+          async () => {
+            const q = query(collection(db, "lessonPlans"), where("teacherId", "==", teacherId));
+            const snap = await getDocs(q);
+            return snap.docs.map((d) => ({ ...d.data(), id: d.id }));
+          },
+          { forceRefresh }
+        );
+        const classPlans = (Array.isArray(allTeacherPlans) ? allTeacherPlans : [])
+          .filter((p) => p.classId === classId)
+          .sort((a, b) => (b.weekStart || "").localeCompare(a.weekStart || ""));
+        setSavedHistory(classPlans);
+        setHasLoadedHistory(true);
+        return classPlans;
+      } catch (err) {
+        console.error("Error loading lesson plan history:", err);
+        toast.error("Could not load saved lesson plans.");
+        return [];
+      } finally {
+        setIsLoadingHistory(false);
+      }
+    },
+    [teacherId, classId]
+  );
 
-  useEffect(() => {
-    loadSavedHistory();
-  }, [loadSavedHistory]);
+  const ensureSavedHistoryLoaded = useCallback(async () => {
+    if (hasLoadedHistory) return savedHistory;
+    return loadSavedHistory({ forceRefresh: false });
+  }, [hasLoadedHistory, savedHistory, loadSavedHistory]);
 
   const userRef = useRef(user);
   userRef.current = user;
   const classInfoRef = useRef(classInfo);
   classInfoRef.current = classInfo;
 
-  const teacherId = user?.id;
-
-  // Load selected week doc from Firestore (or initialize pre-filled default)
+  // Load ONLY the active week doc on mount (1 getDoc read total)
   const loadWeekPlan = useCallback(
     async (weekMonday) => {
       if (!teacherId || !classId) return;
@@ -215,7 +348,7 @@ export default function ClassLessonPlanTab({ classId, classInfo, user, initialWe
 
   const handleWeekChange = async (nextWeekMonday) => {
     const normalized = getMondayISO(nextWeekMonday);
-    if (normalized === selectedWeekStart) return;
+    if (normalized === selectedWeekStart) return false;
     if (isDirty) {
       const ok = await confirmDialog({
         title: "Unsaved Lesson Plan Changes",
@@ -224,9 +357,10 @@ export default function ClassLessonPlanTab({ classId, classInfo, user, initialWe
         cancelText: "Stay & Save",
         type: "warning"
       });
-      if (!ok) return;
+      if (!ok) return false;
     }
     setSelectedWeekStart(normalized);
+    return true;
   };
 
   const updateMetaField = (field, value) => {
@@ -263,6 +397,53 @@ export default function ClassLessonPlanTab({ classId, classInfo, user, initialWe
     setIsDirty(true);
   };
 
+  const handleToggleNoClassSession = async (sessionIndex) => {
+    const target = plan.sessions[sessionIndex];
+    if (!target) return;
+
+    if (isNoClassSession(target)) {
+      setPlan((prev) => ({
+        ...prev,
+        sessions: prev.sessions.map((s, idx) =>
+          idx === sessionIndex ? { ...s, topic: "" } : s
+        )
+      }));
+      setIsDirty(true);
+      return;
+    }
+
+    const hasOtherContent = LESSON_PLAN_FIELDS.some((field) => {
+      const val = String(target?.[field.key] || "").trim();
+      if (!val) return false;
+      if (field.key === "topic" && /^(no\s+class(?:es)?|holiday)\b/i.test(val)) return false;
+      return true;
+    });
+
+    if (hasOtherContent) {
+      const ok = await confirmDialog({
+        title: `Mark ${target.label} as No Class?`,
+        message: "This will clear the entries in this column and exclude it from active sessions.",
+        confirmText: "Mark No Class",
+        cancelText: "Cancel",
+        type: "warning"
+      });
+      if (!ok) return;
+    }
+
+    setPlan((prev) => ({
+      ...prev,
+      sessions: prev.sessions.map((s, idx) => {
+        if (idx !== sessionIndex) return s;
+        const cleared = { ...s, topic: "No class" };
+        LESSON_PLAN_FIELDS.forEach((f) => {
+          if (f.key !== "topic") cleared[f.key] = "";
+        });
+        return cleared;
+      })
+    }));
+    setIsDirty(true);
+  };
+
   const handleSessionCountChange = (delta) => {
     const nextCount = Math.min(5, Math.max(1, (plan.sessionCount || 4) + delta));
     if (nextCount === plan.sessionCount) return;
@@ -277,7 +458,7 @@ export default function ClassLessonPlanTab({ classId, classInfo, user, initialWe
   // Direct Excel/Sheets multi-cell TSV paste inside any grid cell
   const handleGridCellPaste = (e, startFieldIdx, startSessionIdx) => {
     const pasted = e.clipboardData?.getData("text/plain") || "";
-    if (!pasted.includes("\t")) return; // Let normal single-cell text paste behave naturally
+    if (!pasted.includes("\t")) return;
 
     const grid = parseTSVGrid(pasted);
     if (grid.length <= 1 && (grid[0]?.length || 0) <= 1) return;
@@ -364,7 +545,8 @@ export default function ClassLessonPlanTab({ classId, classInfo, user, initialWe
   };
 
   const handleCopyPreviousWeek = async () => {
-    const candidates = savedHistory.filter(
+    const historyList = await ensureSavedHistoryLoaded();
+    const candidates = (historyList || []).filter(
       (p) => p.weekStart && p.weekStart < selectedWeekStart
     );
     if (candidates.length === 0) {
@@ -403,7 +585,6 @@ export default function ClassLessonPlanTab({ classId, classInfo, user, initialWe
       const scheduledDates = getScheduledDatesForWeek(selectedWeekStart, classInfo?.daysOfWeek);
       const weekEnd = shiftWeekISO(selectedWeekStart, 1);
 
-      // 1. Try direct 1-read doc lookups for the week's scheduled dates first (4-5 reads max)
       const directSnaps = await Promise.all(
         scheduledDates.map((d) => getDoc(doc(db, "sessions", `${classId}-${d}`)))
       );
@@ -412,7 +593,6 @@ export default function ClassLessonPlanTab({ classId, classInfo, user, initialWe
         .map((snap) => snap.data())
         .sort((a, b) => (a.date || "").localeCompare(b.date || ""));
 
-      // 2. Fallback to cached class sessions query only if no direct docs matched
       if (weekSessions.length === 0) {
         const allClassSessions = await cachedQuery(
           `class_sessions_slug_${classId}`,
@@ -437,6 +617,7 @@ export default function ClassLessonPlanTab({ classId, classInfo, user, initialWe
       setPlan((prev) => {
         const nextSessions = normalizeSessions(prev.sessions, prev.sessionCount).map(
           (sess, idx) => {
+            if (isNoClassSession(sess)) return sess;
             const targetDate = scheduledDates[idx];
             const matched =
               (targetDate && weekSessions.find((w) => w.date === targetDate)) ||
@@ -489,7 +670,16 @@ export default function ClassLessonPlanTab({ classId, classInfo, user, initialWe
       setExistingDoc(payload);
       setPlan(payload);
       setIsDirty(false);
-      await loadSavedHistory();
+      invalidateCache(`teacher_lesson_plans_${user.id}`);
+
+      if (hasLoadedHistory) {
+        setSavedHistory((prev) => {
+          const withoutCurrent = prev.filter((p) => p.id !== payload.id);
+          return [payload, ...withoutCurrent].sort((a, b) =>
+            (b.weekStart || "").localeCompare(a.weekStart || "")
+          );
+        });
+      }
 
       if (targetStatus === "submitted") {
         toast.success("Lesson plan submitted!");
@@ -517,8 +707,10 @@ export default function ClassLessonPlanTab({ classId, classInfo, user, initialWe
     }
   };
 
-  const openMultiExportModal = () => {
-    const ids = savedHistory.map((p) => p.id);
+  const openMultiExportModal = async () => {
+    setShowExportMenu(false);
+    const historyList = await ensureSavedHistoryLoaded();
+    const ids = (historyList || []).map((p) => p.id);
     if (!ids.includes(plan.id) && countFilledSessions(plan) > 0) {
       setSelectedExportIds([plan.id, ...ids]);
     } else {
@@ -576,20 +768,26 @@ export default function ClassLessonPlanTab({ classId, classInfo, user, initialWe
     try {
       await deleteDoc(doc(db, "lessonPlans", savedPlan.id));
       toast.success("Draft deleted.");
+      if (teacherId) invalidateCache(`teacher_lesson_plans_${teacherId}`);
+      setSavedHistory((prev) => prev.filter((p) => p.id !== savedPlan.id));
       if (savedPlan.id === existingDoc?.id) {
         setExistingDoc(null);
         setPlan(createDefaultLessonPlan({ user, classInfo, classId, weekStart: selectedWeekStart }));
         setIsDirty(false);
       }
-      await loadSavedHistory();
     } catch (err) {
       console.error("Error deleting draft:", err);
       toast.error("Could not delete draft: " + (err.message || "Permission denied"));
     }
   };
 
+  const handleOpenSavedDrawer = () => {
+    setShowSavedDrawer(true);
+    ensureSavedHistoryLoaded();
+  };
+
   const statusMeta = LESSON_PLAN_STATUS_META[plan.status] || LESSON_PLAN_STATUS_META.draft;
-  const filledCount = countFilledSessions(plan);
+  const sessionSummary = useMemo(() => getSessionCompletionSummary(plan), [plan]);
 
   const exportCandidates = useMemo(() => {
     const list = [...savedHistory];
@@ -599,37 +797,61 @@ export default function ClassLessonPlanTab({ classId, classInfo, user, initialWe
     return list.sort((a, b) => (b.weekStart || "").localeCompare(a.weekStart || ""));
   }, [savedHistory, plan]);
 
+  const filteredSavedHistory = useMemo(
+    () => filterLessonPlansByTerm(savedHistory, savedTermFilter, academicCalendar),
+    [savedHistory, savedTermFilter, academicCalendar]
+  );
+
+  const visibleSavedPlans = useMemo(
+    () => filteredSavedHistory.slice(0, visibleSavedWeeksCount),
+    [filteredSavedHistory, visibleSavedWeeksCount]
+  );
+
+  const groupedSavedPlans = useMemo(
+    () => groupLessonPlansByMonth(visibleSavedPlans),
+    [visibleSavedPlans]
+  );
+
+  const headerSummaryText = useMemo(() => {
+    const parts = [
+      formatDisplayName(plan.teacherName),
+      [plan.gradeLevel, plan.learningArea].filter(Boolean).join(" ").trim(),
+      plan.dateLabel,
+      plan.timeLabel
+    ].filter(Boolean);
+    return parts.join(" · ");
+  }, [plan.teacherName, plan.gradeLevel, plan.learningArea, plan.dateLabel, plan.timeLabel]);
+
   return (
-    <div className="space-y-6 animate-fade-in">
-      {/* Week Selector & Primary Action Header */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-3xl p-5 sm:p-6 shadow-sm space-y-5">
-        <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4">
-          {/* Week Navigation */}
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="flex items-center bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-2xl p-1">
+    <div className="space-y-5 animate-fade-in">
+      {/* Week Selector, Primary Action Header & Collapsible Export Header */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-3xl p-4 sm:p-5 shadow-xs space-y-3.5">
+        <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
+          {/* Left: Week Switcher + Quick Picks + Status Pill */}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl p-0.5">
               <button
                 type="button"
                 onClick={() => handleWeekChange(shiftWeekISO(selectedWeekStart, -1))}
-                className="p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 transition-all cursor-pointer"
+                className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 transition-all cursor-pointer"
                 title="Previous Week"
+                aria-label="Previous Week"
               >
                 <ChevronLeft className="h-4 w-4" />
               </button>
-              <div className="flex items-center space-x-2 px-3">
-                <Calendar className="h-4 w-4 text-brand-600 dark:text-brand-400 shrink-0" />
-                <input
-                  type="date"
-                  value={selectedWeekStart}
-                  onChange={(e) => e.target.value && handleWeekChange(e.target.value)}
-                  className="bg-transparent text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100 focus:outline-none cursor-pointer"
-                  aria-label="Select week"
-                />
-              </div>
+              <input
+                type="date"
+                value={selectedWeekStart}
+                onChange={(e) => e.target.value && handleWeekChange(e.target.value)}
+                className="bg-transparent px-2 py-1 text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100 focus:outline-none cursor-pointer"
+                aria-label="Select week"
+              />
               <button
                 type="button"
                 onClick={() => handleWeekChange(shiftWeekISO(selectedWeekStart, 1))}
-                className="p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 transition-all cursor-pointer"
+                className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 transition-all cursor-pointer"
                 title="Next Week"
+                aria-label="Next Week"
               >
                 <ChevronRight className="h-4 w-4" />
               </button>
@@ -638,7 +860,7 @@ export default function ClassLessonPlanTab({ classId, classInfo, user, initialWe
             <button
               type="button"
               onClick={() => handleWeekChange(currentMonday)}
-              className={`px-3 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
                 selectedWeekStart === currentMonday
                   ? "bg-brand-600 text-white border-brand-600 shadow-xs"
                   : "bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-brand-400"
@@ -650,7 +872,7 @@ export default function ClassLessonPlanTab({ classId, classInfo, user, initialWe
             <button
               type="button"
               onClick={() => handleWeekChange(nextMonday)}
-              className={`px-3 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
                 selectedWeekStart === nextMonday
                   ? "bg-brand-600 text-white border-brand-600 shadow-xs"
                   : "bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-brand-400"
@@ -659,37 +881,79 @@ export default function ClassLessonPlanTab({ classId, classInfo, user, initialWe
               Next Week
             </button>
 
-            <span className={`px-3 py-1.5 rounded-full text-xs font-extrabold border ${statusMeta.badgeClass}`}>
+            <span className={`px-2.5 py-1 rounded-full text-xs font-extrabold border ${statusMeta.badgeClass}`}>
               {statusMeta.label}
             </span>
 
             {isDirty && (
-              <span className="inline-flex items-center space-x-1.5 text-xs font-bold text-amber-600 dark:text-amber-400">
+              <span className="inline-flex items-center space-x-1.5 text-xs font-bold text-amber-700 dark:text-amber-400">
                 <span className="h-2 w-2 rounded-full bg-amber-500 animate-pulse" />
-                <span>Unsaved changes</span>
+                <span>Unsaved</span>
               </span>
             )}
           </div>
 
-          {/* Primary Action Buttons */}
-          <div className="flex flex-wrap items-center gap-2.5">
+          {/* Right: Saved Plans Drawer Trigger, Unified Export Dropdown, Save Draft, Primary Submit */}
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={handleDownloadCurrentExcel}
-              disabled={isExporting || isLoadingWeek}
-              className="inline-flex items-center space-x-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs sm:text-sm font-bold shadow-sm transition-all cursor-pointer"
+              onClick={handleOpenSavedDrawer}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white dark:bg-slate-800/80 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold border border-slate-200 dark:border-slate-700 transition-all cursor-pointer"
             >
-              <Download className="h-4 w-4" />
-              <span>{isExporting ? "Generating..." : "Download Excel (.xlsx)"}</span>
+              <History className="h-3.5 w-3.5 text-brand-600 dark:text-brand-400" />
+              <span>Saved Plans</span>
+              {hasLoadedHistory && (
+                <span className="px-1.5 py-0.2 rounded-full text-[10px] font-extrabold bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
+                  {savedHistory.length}
+                </span>
+              )}
             </button>
+
+            {/* Unified Export Dropdown */}
+            <div className="relative" ref={exportMenuRef}>
+              <button
+                type="button"
+                onClick={() => setShowExportMenu((prev) => !prev)}
+                disabled={isExporting || isLoadingWeek}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white dark:bg-slate-800/80 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold border border-slate-200 dark:border-slate-700 transition-all cursor-pointer disabled:opacity-60"
+              >
+                <Download className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span>{isExporting ? "Exporting..." : "Export"}</span>
+                <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+              </button>
+
+              {showExportMenu && (
+                <div className="absolute right-0 mt-1.5 w-52 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-xl py-1.5 z-30">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowExportMenu(false);
+                      handleDownloadCurrentExcel();
+                    }}
+                    className="w-full px-3.5 py-2 text-left text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <Download className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <span>Current Week (.xlsx)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={openMultiExportModal}
+                    className="w-full px-3.5 py-2 text-left text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <FileSpreadsheet className="h-3.5 w-3.5 text-brand-600 dark:text-brand-400 shrink-0" />
+                    <span>Multi-Week Export (.xlsx)</span>
+                  </button>
+                </div>
+              )}
+            </div>
 
             <button
               type="button"
               onClick={() => handleSaveToFirestore("draft")}
               disabled={isSaving || isLoadingWeek}
-              className="inline-flex items-center space-x-2 px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-bold border border-slate-200 dark:border-slate-700 transition-all cursor-pointer disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold border border-slate-200 dark:border-slate-700 transition-all cursor-pointer disabled:opacity-60"
             >
-              <Save className="h-4 w-4" />
+              <Save className="h-3.5 w-3.5" />
               <span>{isSaving ? "Saving..." : "Save Draft"}</span>
             </button>
 
@@ -697,33 +961,23 @@ export default function ClassLessonPlanTab({ classId, classInfo, user, initialWe
               type="button"
               onClick={() => handleSaveToFirestore("submitted")}
               disabled={isSaving || isLoadingWeek}
-              className="inline-flex items-center space-x-2 px-3.5 py-2.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs sm:text-sm font-bold shadow-xs transition-all cursor-pointer disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs sm:text-sm font-bold shadow-xs transition-all cursor-pointer disabled:opacity-60"
               title="Submit this week's lesson plan for Admin review"
             >
-              <Send className="h-4 w-4" />
+              <Send className="h-3.5 w-3.5" />
               <span>
                 {plan.status === "submitted" || plan.status === "reviewed"
                   ? "Update Submission"
                   : "Submit Plan"}
               </span>
             </button>
-
-            <button
-              type="button"
-              onClick={openMultiExportModal}
-              disabled={isExporting}
-              className="inline-flex items-center space-x-2 px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-bold border border-slate-200 dark:border-slate-700 transition-all cursor-pointer"
-            >
-              <FileSpreadsheet className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-              <span>Export Multi-Week</span>
-            </button>
           </div>
         </div>
 
         {/* Admin Feedback Callout (when present) */}
         {plan.adminFeedback && (
-          <div className="p-4 rounded-2xl bg-amber-50/90 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 flex items-start space-x-3">
-            <MessageSquare className="h-5 w-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+          <div className="p-3.5 rounded-2xl bg-amber-50/90 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 flex items-start space-x-3">
+            <MessageSquare className="h-4 w-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
             <div className="space-y-1 text-xs sm:text-sm">
               <div className="font-bold text-amber-900 dark:text-amber-200">
                 Admin Feedback {plan.reviewedByName ? `from ${plan.reviewedByName}` : ""}
@@ -740,88 +994,123 @@ export default function ClassLessonPlanTab({ classId, classInfo, user, initialWe
           </div>
         )}
 
-        {/* Header Details */}
-        <div className="pt-4 border-t border-slate-100 dark:border-slate-800">
-          <div className="flex items-center justify-end mb-2">
-            <button
-              type="button"
-              onClick={handleResetDefaults}
-              className="inline-flex items-center space-x-1 text-xs font-bold text-slate-500 hover:text-brand-600 dark:text-slate-400 dark:hover:text-brand-400 transition-colors cursor-pointer"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span>Reset Defaults</span>
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-            <div>
-              <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 mb-1">
-                Teacher&apos;s Name
-              </label>
-              <input
-                type="text"
-                value={plan.teacherName}
-                onChange={(e) => updateMetaField("teacherName", e.target.value)}
-                className="w-full px-3 py-2 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-800/50 text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-brand-500"
-              />
+        {/* Collapsible Export Header Strip */}
+        <div className="pt-3 border-t border-slate-100 dark:border-slate-800">
+          {!isHeaderExpanded ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
+                <span className="font-semibold text-slate-500 dark:text-slate-400 shrink-0">
+                  Export Header:
+                </span>
+                <span className="font-semibold text-slate-700 dark:text-slate-200 truncate">
+                  {headerSummaryText || "Set teacher, subject, date span & time"}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsHeaderExpanded(true)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-brand-600 dark:hover:text-brand-300 transition-colors cursor-pointer shrink-0"
+              >
+                <Pencil className="h-3 w-3" />
+                <span>Edit Header</span>
+              </button>
             </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-600 dark:text-slate-300">
+                  Export Header Details
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleResetDefaults}
+                    className="inline-flex items-center space-x-1 text-xs font-bold text-slate-500 hover:text-brand-600 dark:text-slate-400 dark:hover:text-brand-400 transition-colors cursor-pointer"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>Reset Defaults</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsHeaderExpanded(false)}
+                    className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
 
-            <div>
-              <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 mb-1">
-                Learning Area
-              </label>
-              <input
-                type="text"
-                value={plan.learningArea}
-                onChange={(e) => updateMetaField("learningArea", e.target.value)}
-                className="w-full px-3 py-2 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-800/50 text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-brand-500"
-              />
-            </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                    Teacher&apos;s Name
+                  </label>
+                  <input
+                    type="text"
+                    value={plan.teacherName}
+                    onChange={(e) => updateMetaField("teacherName", e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-800/50 text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-brand-500"
+                  />
+                </div>
 
-            <div>
-              <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 mb-1">
-                Grade Level
-              </label>
-              <input
-                type="text"
-                value={plan.gradeLevel}
-                onChange={(e) => updateMetaField("gradeLevel", e.target.value)}
-                className="w-full px-3 py-2 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-800/50 text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-brand-500"
-              />
-            </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                    Learning Area
+                  </label>
+                  <input
+                    type="text"
+                    value={plan.learningArea}
+                    onChange={(e) => updateMetaField("learningArea", e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-800/50 text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-brand-500"
+                  />
+                </div>
 
-            <div>
-              <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 mb-1">
-                Date (Week Span)
-              </label>
-              <input
-                type="text"
-                value={plan.dateLabel}
-                onChange={(e) => updateMetaField("dateLabel", e.target.value)}
-                placeholder={computeWeekDateRangeLabel(selectedWeekStart, classInfo?.daysOfWeek)}
-                className="w-full px-3 py-2 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-800/50 text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-brand-500"
-              />
-            </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                    Grade Level
+                  </label>
+                  <input
+                    type="text"
+                    value={plan.gradeLevel}
+                    onChange={(e) => updateMetaField("gradeLevel", e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-800/50 text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-brand-500"
+                  />
+                </div>
 
-            <div>
-              <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 mb-1">
-                Time
-              </label>
-              <input
-                type="text"
-                value={plan.timeLabel}
-                onChange={(e) => updateMetaField("timeLabel", e.target.value)}
-                placeholder="e.g., 08:00 AM - 08:50 AM"
-                className="w-full px-3 py-2 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-800/50 text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-brand-500"
-              />
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                    Date (Week Span)
+                  </label>
+                  <input
+                    type="text"
+                    value={plan.dateLabel}
+                    onChange={(e) => updateMetaField("dateLabel", e.target.value)}
+                    placeholder={computeWeekDateRangeLabel(selectedWeekStart, classInfo?.daysOfWeek)}
+                    className="w-full px-3 py-2 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-800/50 text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-brand-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                    Time
+                  </label>
+                  <input
+                    type="text"
+                    value={plan.timeLabel}
+                    onChange={(e) => updateMetaField("timeLabel", e.target.value)}
+                    placeholder="e.g., 08:00 AM - 08:50 AM"
+                    className="w-full px-3 py-2 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-800/50 text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-brand-500"
+                  />
+                </div>
+              </div>
             </div>
-          </div>
+          )}
         </div>
       </div>
 
       {/* Quick Authoring Toolbar */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-3xl p-4 sm:p-5 shadow-sm flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2.5">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-3xl p-4 sm:px-5 py-3.5 shadow-xs flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => setShowSmartPaste(true)}
@@ -834,7 +1123,8 @@ export default function ClassLessonPlanTab({ classId, classInfo, user, initialWe
           <button
             type="button"
             onClick={handleCopyPreviousWeek}
-            className="inline-flex items-center space-x-2 px-3.5 py-2 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-bold transition-all cursor-pointer"
+            disabled={isLoadingHistory}
+            className="inline-flex items-center space-x-2 px-3.5 py-2 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-bold transition-all cursor-pointer disabled:opacity-60"
           >
             <Copy className="h-4 w-4" />
             <span>Copy Previous Week</span>
@@ -909,19 +1199,30 @@ export default function ClassLessonPlanTab({ classId, classInfo, user, initialWe
 
       {/* Main Editor Area */}
       {isLoadingWeek ? (
-        <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-3xl p-12 flex flex-col items-center justify-center space-y-3">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-12 flex flex-col items-center justify-center space-y-3">
           <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-brand-600" />
           <p className="text-xs font-semibold text-slate-400">Loading weekly lesson plan...</p>
         </div>
       ) : viewMode === "grid" ? (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-sm overflow-hidden">
-          <div className="px-5 py-2.5 bg-slate-50/70 dark:bg-slate-800/40 border-b border-slate-200 dark:border-slate-800 flex items-center justify-end text-xs text-slate-500 dark:text-slate-400">
-            <span className="font-bold text-slate-600 dark:text-slate-300">
-              {filledCount} / {plan.sessionCount} Sessions Populated
-            </span>
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-xs overflow-hidden">
+          <div className="px-5 py-2.5 bg-slate-50/70 dark:bg-slate-800/40 border-b border-slate-200 dark:border-slate-800 flex items-center justify-end gap-2 text-xs text-slate-500 dark:text-slate-400">
+            {sessionSummary.noClassCount > 0 ? (
+              <>
+                <span className="font-bold text-slate-700 dark:text-slate-200">
+                  {sessionSummary.filledActiveCount} / {sessionSummary.activeSessionCount} Active Sessions Populated
+                </span>
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-300/70 dark:border-slate-700">
+                  {sessionSummary.noClassCount} No class
+                </span>
+              </>
+            ) : (
+              <span className="font-bold text-slate-600 dark:text-slate-300">
+                {sessionSummary.filledActiveCount} / {sessionSummary.totalSessionCount} Sessions Populated
+              </span>
+            )}
           </div>
 
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto thin-scrollbar">
             <table className="w-full border-collapse min-w-[820px]">
               <tbody>
                 {/* I. Intention Header */}
@@ -929,14 +1230,39 @@ export default function ClassLessonPlanTab({ classId, classInfo, user, initialWe
                   <th className="w-56 px-4 py-3 text-left text-xs font-extrabold text-slate-900 dark:text-white border-r border-slate-300 dark:border-slate-700">
                     I. Intention
                   </th>
-                  {plan.sessions.map((sess) => (
-                    <th
-                      key={sess.sessionNumber}
-                      className="px-3 py-3 text-center text-xs font-extrabold text-slate-900 dark:text-white border-r last:border-r-0 border-slate-300 dark:border-slate-700"
-                    >
-                      {sess.label}
-                    </th>
-                  ))}
+                  {plan.sessions.map((sess, sessIdx) => {
+                    const noClass = isNoClassSession(sess);
+                    return (
+                      <th
+                        key={sess.sessionNumber}
+                        className="px-3 py-2.5 text-center text-xs font-extrabold text-slate-900 dark:text-white border-r last:border-r-0 border-slate-300 dark:border-slate-700"
+                      >
+                        <div className="inline-flex items-center justify-center gap-1.5">
+                          <span className={noClass ? "text-slate-400 dark:text-slate-500 line-through" : ""}>
+                            {sess.label}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleNoClassSession(sessIdx)}
+                            title={
+                              noClass
+                                ? "Restore active session"
+                                : "Mark session as No class (excludes from active count)"
+                            }
+                            aria-label={noClass ? `Restore ${sess.label}` : `Mark ${sess.label} as No class`}
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-bold border transition-colors cursor-pointer ${
+                              noClass
+                                ? "bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-600"
+                                : "text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 border-transparent hover:border-slate-300 dark:hover:border-slate-600 hover:bg-white/60 dark:hover:bg-slate-700/60"
+                            }`}
+                          >
+                            <Ban className="h-3 w-3" />
+                            {noClass && <span>No class</span>}
+                          </button>
+                        </div>
+                      </th>
+                    );
+                  })}
                 </tr>
 
                 {LESSON_PLAN_FIELDS.map((field, fieldIdx) => {
@@ -967,55 +1293,67 @@ export default function ClassLessonPlanTab({ classId, classInfo, user, initialWe
                           {field.label}
                         </td>
 
-                        {plan.sessions.map((sess, sessIdx) => (
-                          <td
-                            key={`${field.key}-${sess.sessionNumber}`}
-                            className="p-2 bg-emerald-50/55 dark:bg-emerald-950/15 border-r last:border-r-0 border-slate-200 dark:border-slate-800"
-                          >
-                            <textarea
-                              rows={field.rows}
-                              value={sess[field.key] || ""}
-                              onChange={(e) =>
-                                updateSessionCell(sessIdx, field.key, e.target.value)
-                              }
-                              onPaste={(e) => handleGridCellPaste(e, fieldIdx, sessIdx)}
-                              placeholder={field.placeholder}
-                              className="w-full bg-white/75 dark:bg-slate-900/70 border border-emerald-200/80 dark:border-emerald-800/40 rounded-xl px-2.5 py-2 text-xs text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-brand-500 resize-y leading-relaxed"
-                            />
+                        {plan.sessions.map((sess, sessIdx) => {
+                          const noClass = isNoClassSession(sess);
+                          return (
+                            <td
+                              key={`${field.key}-${sess.sessionNumber}`}
+                              className={`p-2 border-r last:border-r-0 border-slate-200 dark:border-slate-800 transition-opacity ${
+                                noClass
+                                  ? "bg-slate-100/75 dark:bg-slate-900/60 opacity-60"
+                                  : "bg-emerald-50/55 dark:bg-emerald-950/15"
+                              }`}
+                            >
+                              <LessonPlanTextarea
+                                rows={field.rows}
+                                value={sess[field.key] || ""}
+                                disabled={noClass}
+                                onChange={(e) =>
+                                  updateSessionCell(sessIdx, field.key, e.target.value)
+                                }
+                                onPaste={(e) => handleGridCellPaste(e, fieldIdx, sessIdx)}
+                                placeholder={noClass ? "" : field.placeholder}
+                                className={`w-full rounded-xl px-2.5 py-2 text-xs leading-relaxed focus:outline-none focus:ring-2 focus:ring-brand-500 resize-y ${
+                                  noClass
+                                    ? "bg-slate-50/80 dark:bg-slate-900/80 border border-slate-200/80 dark:border-slate-800 text-slate-500 dark:text-slate-400 italic cursor-not-allowed"
+                                    : "bg-white/75 dark:bg-slate-900/70 border border-emerald-200/80 dark:border-emerald-800/40 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500"
+                                }`}
+                              />
 
-                            {field.key === "learnerProfiles" && (
-                              <div className="mt-1.5 flex flex-wrap gap-1">
-                                {IB_LEARNER_PROFILES.map((profile) => {
-                                  const active = String(sess.learnerProfiles || "")
-                                    .toLowerCase()
-                                    .split(/[,;]+/)
-                                    .map((t) => t.trim())
-                                    .includes(profile.toLowerCase());
-                                  return (
-                                    <button
-                                      key={profile}
-                                      type="button"
-                                      onClick={() =>
-                                        updateSessionCell(
-                                          sessIdx,
-                                          "learnerProfiles",
-                                          toggleLearnerProfile(sess.learnerProfiles, profile)
-                                        )
-                                      }
-                                      className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold border transition-all cursor-pointer ${
-                                        active
-                                          ? "bg-emerald-600 text-white border-emerald-600"
-                                          : "bg-white/80 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700 hover:border-emerald-400"
-                                      }`}
-                                    >
-                                      {profile}
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                            )}
-                          </td>
-                        ))}
+                              {field.key === "learnerProfiles" && !noClass && (
+                                <div className="mt-1.5 flex flex-wrap gap-1">
+                                  {IB_LEARNER_PROFILES.map((profile) => {
+                                    const active = String(sess.learnerProfiles || "")
+                                      .toLowerCase()
+                                      .split(/[,;]+/)
+                                      .map((t) => t.trim())
+                                      .includes(profile.toLowerCase());
+                                    return (
+                                      <button
+                                        key={profile}
+                                        type="button"
+                                        onClick={() =>
+                                          updateSessionCell(
+                                            sessIdx,
+                                            "learnerProfiles",
+                                            toggleLearnerProfile(sess.learnerProfiles, profile)
+                                          )
+                                        }
+                                        className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold border transition-all cursor-pointer ${
+                                          active
+                                            ? "bg-emerald-600 text-white border-emerald-600"
+                                            : "bg-white/80 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700 hover:border-emerald-400"
+                                        }`}
+                                      >
+                                        {profile}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </td>
+                          );
+                        })}
                       </tr>
                     </React.Fragment>
                   );
@@ -1027,173 +1365,318 @@ export default function ClassLessonPlanTab({ classId, classInfo, user, initialWe
       ) : (
         /* Session Cards View */
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-          {plan.sessions.map((sess, sessIdx) => (
-            <div
-              key={sess.sessionNumber}
-              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 shadow-sm space-y-4"
-            >
-              <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
-                <h3 className="text-base font-extrabold text-slate-900 dark:text-white font-heading">
-                  {sess.label}
-                </h3>
-                <span className="text-xs font-bold px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/50">
-                  {LESSON_PLAN_FIELDS.filter((f) => String(sess[f.key] || "").trim()).length} / 9 fields
-                </span>
-              </div>
-
-              <div className="space-y-3">
-                {LESSON_PLAN_FIELDS.map((field) => (
-                  <div key={field.key}>
-                    <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
-                      <span className="text-brand-600 dark:text-brand-400 mr-1.5">
-                        {field.section}
-                      </span>
-                      • {field.shortLabel}
-                    </label>
-                    <textarea
-                      rows={field.rows}
-                      value={sess[field.key] || ""}
-                      onChange={(e) =>
-                        updateSessionCell(sessIdx, field.key, e.target.value)
-                      }
-                      placeholder={field.placeholder}
-                      className="w-full px-3 py-2 rounded-xl bg-emerald-50/55 dark:bg-emerald-950/15 border border-emerald-200/80 dark:border-emerald-800/40 text-xs sm:text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-brand-500 resize-y"
-                    />
-                    {field.key === "learnerProfiles" && (
-                      <div className="mt-1.5 flex flex-wrap gap-1.5">
-                        {IB_LEARNER_PROFILES.map((profile) => {
-                          const active = String(sess.learnerProfiles || "")
-                            .toLowerCase()
-                            .split(/[,;]+/)
-                            .map((t) => t.trim())
-                            .includes(profile.toLowerCase());
-                          return (
-                            <button
-                              key={profile}
-                              type="button"
-                              onClick={() =>
-                                updateSessionCell(
-                                  sessIdx,
-                                  "learnerProfiles",
-                                  toggleLearnerProfile(sess.learnerProfiles, profile)
-                                )
-                              }
-                              className={`px-2 py-0.5 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
-                                active
-                                  ? "bg-emerald-600 text-white border-emerald-600"
-                                  : "bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400"
-                              }`}
-                            >
-                              {profile}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
+          {plan.sessions.map((sess, sessIdx) => {
+            const noClass = isNoClassSession(sess);
+            return (
+              <div
+                key={sess.sessionNumber}
+                className={`bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 shadow-xs space-y-4 transition-opacity ${
+                  noClass ? "opacity-75" : ""
+                }`}
+              >
+                <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800 gap-2">
+                  <div className="flex items-center gap-2">
+                    <h3
+                      className={`text-base font-extrabold font-heading ${
+                        noClass
+                          ? "text-slate-400 dark:text-slate-500 line-through"
+                          : "text-slate-900 dark:text-white"
+                      }`}
+                    >
+                      {sess.label}
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleNoClassSession(sessIdx)}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                        noClass
+                          ? "bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-600"
+                          : "text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"
+                      }`}
+                    >
+                      <Ban className="h-3 w-3" />
+                      <span>{noClass ? "No class" : "Mark No class"}</span>
+                    </button>
                   </div>
-                ))}
+
+                  {!noClass && (
+                    <span className="text-xs font-bold px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/50">
+                      {LESSON_PLAN_FIELDS.filter((f) => String(sess[f.key] || "").trim()).length} / 9 fields
+                    </span>
+                  )}
+                </div>
+
+                <div className="space-y-3">
+                  {LESSON_PLAN_FIELDS.map((field) => (
+                    <div key={field.key}>
+                      <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                        <span className="text-brand-600 dark:text-brand-400 mr-1.5">
+                          {field.section}
+                        </span>
+                        • {field.shortLabel}
+                      </label>
+                      <LessonPlanTextarea
+                        rows={field.rows}
+                        value={sess[field.key] || ""}
+                        disabled={noClass}
+                        onChange={(e) =>
+                          updateSessionCell(sessIdx, field.key, e.target.value)
+                        }
+                        placeholder={noClass ? "" : field.placeholder}
+                        className={`w-full px-3 py-2 rounded-xl text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-brand-500 resize-y ${
+                          noClass
+                            ? "bg-slate-100/80 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 italic cursor-not-allowed"
+                            : "bg-emerald-50/55 dark:bg-emerald-950/15 border border-emerald-200/80 dark:border-emerald-800/40 text-slate-800 dark:text-slate-100 placeholder:text-slate-400"
+                        }`}
+                      />
+                      {field.key === "learnerProfiles" && !noClass && (
+                        <div className="mt-1.5 flex flex-wrap gap-1.5">
+                          {IB_LEARNER_PROFILES.map((profile) => {
+                            const active = String(sess.learnerProfiles || "")
+                              .toLowerCase()
+                              .split(/[,;]+/)
+                              .map((t) => t.trim())
+                              .includes(profile.toLowerCase());
+                            return (
+                              <button
+                                key={profile}
+                                type="button"
+                                onClick={() =>
+                                  updateSessionCell(
+                                    sessIdx,
+                                    "learnerProfiles",
+                                    toggleLearnerProfile(sess.learnerProfiles, profile)
+                                  )
+                                }
+                                className={`px-2 py-0.5 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                                  active
+                                    ? "bg-emerald-600 text-white border-emerald-600"
+                                    : "bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400"
+                                }`}
+                              >
+                                {profile}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
-      {/* Saved Weeks History Panel */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-3xl p-5 sm:p-6 shadow-sm space-y-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center space-x-2.5">
-            <History className="h-5 w-5 text-brand-600 dark:text-brand-400" />
-            <div>
-              <h3 className="text-base font-bold text-slate-900 dark:text-white font-heading">
-                Saved Weekly Plans ({savedHistory.length})
-              </h3>
-              <p className="text-xs text-slate-400 dark:text-slate-500">
-                Quickly open, re-download, or submit any week&apos;s lesson plan for {classInfo?.name || classId}.
-              </p>
+      {/* SAVED WEEKLY PLANS SLIDE-OVER DRAWER */}
+      {showSavedDrawer && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex justify-end"
+          onClick={() => setShowSavedDrawer(false)}
+        >
+          <div
+            className="w-full max-w-md bg-white dark:bg-slate-900 h-full shadow-2xl border-l border-slate-200 dark:border-slate-800 flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Sticky Drawer Header */}
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="p-2 rounded-xl bg-brand-50 dark:bg-brand-950/50 text-brand-600 dark:text-brand-400 shrink-0">
+                  <History className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white font-heading truncate">
+                      Saved Weekly Plans
+                    </h3>
+                    {hasLoadedHistory && (
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-extrabold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                        {filteredSavedHistory.length}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    {classInfo?.name || classId}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => loadSavedHistory({ forceRefresh: true })}
+                  disabled={isLoadingHistory}
+                  title="Refresh saved plans"
+                  aria-label="Refresh saved plans"
+                  className="p-2 rounded-xl text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-4 w-4 ${isLoadingHistory ? "animate-spin" : ""}`} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSavedDrawer(false)}
+                  aria-label="Close Saved Plans drawer"
+                  className="p-2 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Term Filter Pills */}
+            <div className="px-5 py-3 border-b border-slate-100 dark:border-slate-800 shrink-0">
+              <div className="inline-flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700/70 w-full">
+                {[
+                  { id: "ALL", label: "All" },
+                  { id: "TERM 2", label: "Term 2" },
+                  { id: "TERM 1", label: "Term 1" },
+                  { id: "TERM 3", label: "Term 3" }
+                ].map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setSavedTermFilter(tab.id)}
+                    className={`flex-1 px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                      savedTermFilter === tab.id
+                        ? "bg-white dark:bg-slate-700 text-brand-700 dark:text-brand-300 shadow-2xs"
+                        : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Drawer Scrollable Content */}
+            <div className="flex-1 overflow-y-auto thin-scrollbar p-5 space-y-5">
+              {isLoadingHistory ? (
+                <div className="py-12 flex flex-col items-center justify-center space-y-2.5 text-xs text-slate-400">
+                  <div className="animate-spin rounded-full h-6 w-6 border-b-2 border-brand-600" />
+                  <span>Loading saved weekly plans...</span>
+                </div>
+              ) : filteredSavedHistory.length === 0 ? (
+                <div className="py-10 px-4 text-center rounded-2xl bg-slate-50/70 dark:bg-slate-800/30 border border-dashed border-slate-200 dark:border-slate-700 text-xs text-slate-500 dark:text-slate-400 space-y-2.5">
+                  <p>
+                    {savedHistory.length > 0
+                      ? "No saved weekly plans in this term yet."
+                      : "No saved plans yet for this classroom. Fill in any week and click Save Draft."}
+                  </p>
+                  {savedHistory.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSavedTermFilter("ALL")}
+                      className="inline-flex items-center px-3 py-1 rounded-lg bg-brand-50 dark:bg-brand-900/30 text-brand-700 dark:text-brand-300 font-bold hover:underline cursor-pointer"
+                    >
+                      Show All Weeks ({savedHistory.length})
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <>
+                  {groupedSavedPlans.map((monthGroup) => (
+                    <div key={monthGroup.monthKey} className="space-y-2">
+                      <h4 className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-1">
+                        {monthGroup.label}
+                      </h4>
+                      <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200/80 dark:border-slate-800 rounded-2xl overflow-hidden bg-white dark:bg-slate-900/50">
+                        {monthGroup.items.map((item) => {
+                          const itemMeta =
+                            LESSON_PLAN_STATUS_META[item.status] || LESSON_PLAN_STATUS_META.draft;
+                          const isCurrent = item.weekStart === selectedWeekStart;
+                          const canDelete =
+                            item.status === "draft" && !item.reviewedBy && !item.reviewedAt;
+
+                          return (
+                            <div
+                              key={item.id}
+                              className={`p-3.5 space-y-2.5 transition-colors ${
+                                isCurrent
+                                  ? "bg-brand-50/50 dark:bg-brand-950/25"
+                                  : "hover:bg-slate-50/80 dark:hover:bg-slate-800/40"
+                              }`}
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="space-y-1 min-w-0">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="text-sm font-bold text-slate-800 dark:text-slate-100">
+                                      {item.dateLabel || item.weekStart}
+                                    </span>
+                                    <span
+                                      className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${itemMeta.badgeClass}`}
+                                    >
+                                      {itemMeta.label}
+                                    </span>
+                                  </div>
+                                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                                    {formatSavedPlanSessionsLabel(item)} · Updated{" "}
+                                    {formatLessonPlanUpdatedShort(item.updatedAt)}
+                                  </div>
+                                </div>
+
+                                {canDelete && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteDraft(item)}
+                                    className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer shrink-0"
+                                    title="Delete Draft"
+                                    aria-label="Delete Draft"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+                              </div>
+
+                              <div className="flex items-center justify-between gap-2">
+                                {isCurrent ? (
+                                  <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-brand-50 dark:bg-brand-950/50 border border-brand-200/80 dark:border-brand-800/60 text-[11px] font-bold text-brand-700 dark:text-brand-300">
+                                    Currently Open
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      const switched = await handleWeekChange(item.weekStart);
+                                      if (switched) setShowSavedDrawer(false);
+                                    }}
+                                    className="px-3 py-1 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:border-brand-400 hover:text-brand-600 dark:hover:text-brand-300 transition-all cursor-pointer"
+                                  >
+                                    Open
+                                  </button>
+                                )}
+
+                                <button
+                                  type="button"
+                                  onClick={() => exportLessonPlanToExcel(item)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:hover:bg-emerald-900/50 border border-emerald-200 dark:border-emerald-800/60 text-xs font-bold text-emerald-700 dark:text-emerald-300 transition-all cursor-pointer"
+                                >
+                                  <Download className="h-3.5 w-3.5" />
+                                  <span>.xlsx</span>
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+
+                  {filteredSavedHistory.length > visibleSavedWeeksCount && (
+                    <button
+                      type="button"
+                      onClick={() => setVisibleSavedWeeksCount((prev) => prev + 6)}
+                      className="w-full py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-xs font-bold text-brand-700 dark:text-brand-300 transition-colors cursor-pointer"
+                    >
+                      Load Older Weeks ({filteredSavedHistory.length - visibleSavedWeeksCount} remaining)
+                    </button>
+                  )}
+                </>
+              )}
             </div>
           </div>
         </div>
-
-        {isLoadingHistory ? (
-          <div className="py-6 text-center text-xs text-slate-400">Loading saved plans...</div>
-        ) : savedHistory.length === 0 ? (
-          <div className="py-8 text-center rounded-2xl bg-slate-50/70 dark:bg-slate-800/30 border border-dashed border-slate-200 dark:border-slate-700 text-xs text-slate-500 dark:text-slate-400">
-            No saved plans yet for this classroom. Fill in any week above and click{" "}
-            <span className="font-bold">Save Draft</span> or{" "}
-            <span className="font-bold">Download Excel (.xlsx)</span>.
-          </div>
-        ) : (
-          <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-100 dark:border-slate-800 rounded-2xl overflow-hidden">
-            {savedHistory.map((item) => {
-              const itemMeta =
-                LESSON_PLAN_STATUS_META[item.status] || LESSON_PLAN_STATUS_META.draft;
-              const isCurrent = item.weekStart === selectedWeekStart;
-              const canDelete =
-                item.status === "draft" && !item.reviewedBy && !item.reviewedAt;
-
-              return (
-                <div
-                  key={item.id}
-                  className={`p-3.5 sm:px-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 transition-colors ${
-                    isCurrent
-                      ? "bg-brand-50/50 dark:bg-brand-950/25"
-                      : "hover:bg-slate-50/70 dark:hover:bg-slate-800/40"
-                  }`}
-                >
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-bold text-slate-800 dark:text-slate-100">
-                        {item.dateLabel || item.weekStart}
-                      </span>
-                      <span className={`px-2 py-0.5 rounded-full text-[11px] font-extrabold border ${itemMeta.badgeClass}`}>
-                        {itemMeta.label}
-                      </span>
-                      {isCurrent && (
-                        <span className="text-[11px] font-bold text-brand-600 dark:text-brand-400">
-                          (Editing)
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-xs text-slate-400 dark:text-slate-500">
-                      Week of {item.weekStart} • {countFilledSessions(item)} /{" "}
-                      {item.sessionCount || 4} sessions filled • Updated{" "}
-                      {item.updatedAt ? new Date(item.updatedAt).toLocaleDateString() : "—"}
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleWeekChange(item.weekStart)}
-                      className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:border-brand-400 transition-all cursor-pointer"
-                    >
-                      Open
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => exportLessonPlanToExcel(item)}
-                      className="inline-flex items-center space-x-1 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:hover:bg-emerald-900/50 border border-emerald-200 dark:border-emerald-800/60 text-xs font-bold text-emerald-700 dark:text-emerald-300 transition-all cursor-pointer"
-                    >
-                      <Download className="h-3.5 w-3.5" />
-                      <span>.xlsx</span>
-                    </button>
-                    {canDelete && (
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteDraft(item)}
-                        className="p-1.5 rounded-xl text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors cursor-pointer"
-                        title="Delete Draft"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
+      )}
 
       {/* SMART PASTE MODAL */}
       {showSmartPaste && (
@@ -1220,13 +1703,13 @@ export default function ClassLessonPlanTab({ classId, classInfo, user, initialWe
               </button>
             </div>
 
-            <div className="p-6 overflow-y-auto space-y-4">
+            <div className="p-6 overflow-y-auto thin-scrollbar space-y-4">
               <textarea
                 rows={7}
                 value={smartPasteRaw}
                 onChange={(e) => setSmartPasteRaw(e.target.value)}
                 placeholder={`Paste either:\n• Copied cells from Google Sheets / Excel (tab-separated)\n• A Markdown table (| Field | Session 1 | Session 2 | ...)\n• Labeled text blocks:\n  Session 1\n  Topic: Algebraic Expressions\n  Learning Objectives: ...\n  Target IB Learner Profile(s): Thinkers, Inquirers`}
-                className="w-full px-4 py-3 rounded-2xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                className="lesson-plan-textarea w-full px-4 py-3 rounded-2xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
 
               {/* Live Parsed Preview */}
@@ -1255,7 +1738,7 @@ export default function ClassLessonPlanTab({ classId, classInfo, user, initialWe
                 )}
 
                 {smartPastePreview.matchedCellCount > 0 && (
-                  <div className="overflow-x-auto border border-slate-200 dark:border-slate-700 rounded-2xl">
+                  <div className="overflow-x-auto thin-scrollbar border border-slate-200 dark:border-slate-700 rounded-2xl">
                     <table className="w-full text-left border-collapse text-xs">
                       <thead>
                         <tr className="bg-slate-100 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700">
@@ -1347,7 +1830,7 @@ export default function ClassLessonPlanTab({ classId, classInfo, user, initialWe
               </button>
             </div>
 
-            <div className="p-6 space-y-4 max-h-[70vh] overflow-y-auto">
+            <div className="p-6 space-y-4 max-h-[70vh] overflow-y-auto thin-scrollbar">
               <div>
                 <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-2">
                   Workbook Layout
@@ -1443,8 +1926,8 @@ export default function ClassLessonPlanTab({ classId, classInfo, user, initialWe
                               )}
                             </div>
                             <div className="text-[11px] text-slate-400">
-                              Week of {item.weekStart} • {countFilledSessions(item)} /{" "}
-                              {item.sessionCount || 4} sessions
+                              {formatSavedPlanSessionsLabel(item)} · Updated{" "}
+                              {formatLessonPlanUpdatedShort(item.updatedAt)}
                             </div>
                           </div>
                         </div>

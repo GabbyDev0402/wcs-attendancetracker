@@ -74,6 +74,7 @@ import {
   ExternalLink,
   Table,
   Download,
+  FileUp,
   FolderPlus,
   Type,
   FileSpreadsheet,
@@ -103,6 +104,8 @@ import RichTextInput from "../components/RichTextInput";
 import RichTextDisplay from "../components/RichTextDisplay";
 import VocabGradingGuide from "../components/VocabGradingGuide";
 import SmartMediaPicker from "../components/SmartMediaPicker";
+import ExamDraftImportModal from "../components/ExamDraftImportModal";
+import GoogleFormsExportModal from "../components/GoogleFormsExportModal";
 import {
   isRichTextEmpty,
   richTextToPlainPreview,
@@ -118,6 +121,14 @@ import {
   summarizeVocabSentences,
   resolveTeacherVocabTemplates
 } from "../utils/vocabGradingUtils";
+import {
+  extractYmdInManila,
+  filterAndSortGradedVocabSubmissions,
+  formatLessonPagesPillText,
+  getVocabArchiveStudents,
+  groupVocabSubmissionsByDate,
+  parseVocabSentenceItems
+} from "../utils/vocabArchiveUtils";
 import {
   DEFAULT_MEDIA_GRACE_DAYS,
   MAX_SUBMISSION_FILES,
@@ -393,6 +404,13 @@ export default function ClassDashboard() {
     fetchedTabsRef.current = {};
     setHasLoadedGradedVocab(false);
     setRawGradedVocabSubmissions([]);
+    setGradedVocabDateFilter("");
+    setGradedVocabRangeFilter("7days");
+    setVocabArchiveSearch("");
+    setVocabArchiveStudentFilter("ALL");
+    setVocabArchiveSortBy("date");
+    setVisibleGradedVocabCount(20);
+    setExpandedVocabCardIds({});
     setVocabSubmissionsTab("pending");
     setEditingHistoryVocabKey(null);
     setHistoryVocabInput("");
@@ -639,7 +657,13 @@ export default function ClassDashboard() {
 
   // Graded Vocab Submissions Archive State (Tab 2)
   const [rawGradedVocabSubmissions, setRawGradedVocabSubmissions] = useState([]);
-  const [gradedVocabDateFilter, setGradedVocabDateFilter] = useState(todayStr);
+  const [gradedVocabRangeFilter, setGradedVocabRangeFilter] = useState("7days"); // "7days" | "30days" | "all"
+  const [gradedVocabDateFilter, setGradedVocabDateFilter] = useState("");
+  const [vocabArchiveSearch, setVocabArchiveSearch] = useState("");
+  const [vocabArchiveStudentFilter, setVocabArchiveStudentFilter] = useState("ALL");
+  const [vocabArchiveSortBy, setVocabArchiveSortBy] = useState("date"); // "date" | "student"
+  const [visibleGradedVocabCount, setVisibleGradedVocabCount] = useState(20);
+  const [expandedVocabCardIds, setExpandedVocabCardIds] = useState({});
   const [isGradedVocabLoading, setIsGradedVocabLoading] = useState(false);
   const [hasLoadedGradedVocab, setHasLoadedGradedVocab] = useState(false);
   const [vocabSubmissionsTab, setVocabSubmissionsTab] = useState("pending"); // "pending" | "graded"
@@ -689,6 +713,26 @@ export default function ClassDashboard() {
   const [copiedTaskId, setCopiedTaskId] = useState(null);
   const [lastPublishedTaskId, setLastPublishedTaskId] = useState(null);
   const [copiedPublishLink, setCopiedPublishLink] = useState(false);
+  const [isDraftImportModalOpen, setIsDraftImportModalOpen] = useState(false);
+  const [draftImportMode, setDraftImportMode] = useState("builder"); // "builder" | "standalone"
+  const [googleFormsExportData, setGoogleFormsExportData] = useState(null);
+
+  const handleImportParsedDraft = ({ title, description, questions, replaceExisting }) => {
+    if (!Array.isArray(questions) || questions.length === 0) return;
+    if (title && !taskTitle.trim()) setTaskTitle(title);
+    if (description && !taskDescription.trim()) setTaskDescription(description);
+    setTaskQuestions((prev) =>
+      replaceExisting ? questions : [...(prev || []), ...questions]
+    );
+    setActiveTaskQuestionId(questions[0].id);
+    setTaskMode("inApp");
+    setTaskBuilderStep("builder");
+    setIsDraftImportModalOpen(false);
+    const gradedImported = questions.filter(
+      (q) => !["section", "info", "image"].includes(q.type)
+    ).length;
+    toast.success(`Imported ${gradedImported} question${gradedImported === 1 ? "" : "s"} into Quiz Builder!`);
+  };
 
   // Task Form States
   const [taskTitle, setTaskTitle] = useState("");
@@ -1410,14 +1454,27 @@ export default function ClassDashboard() {
       const items = await cachedQuery(
         `class_graded_vocab_${tag}`,
         async () => {
-          const snap = await getDocs(
-            query(
-              collection(db, "vocab_submissions"),
-              where("status", "==", "graded"),
-              where("classId", "in", classIdVariants)
-            )
-          );
-          return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+          try {
+            const snap = await getDocs(
+              query(
+                collection(db, "vocab_submissions"),
+                where("status", "==", "graded"),
+                where("classId", "in", classIdVariants)
+              )
+            );
+            return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+          } catch (primaryErr) {
+            console.warn("Graded vocab composite query fallback triggered:", primaryErr);
+            const fallbackSnap = await getDocs(
+              query(
+                collection(db, "vocab_submissions"),
+                where("classId", "in", classIdVariants)
+              )
+            );
+            return fallbackSnap.docs
+              .map((d) => ({ id: d.id, ...d.data() }))
+              .filter((d) => d.status === "graded");
+          }
         },
         { forceRefresh }
       );
@@ -1425,6 +1482,7 @@ export default function ClassDashboard() {
       setHasLoadedGradedVocab(true);
     } catch (e) {
       console.error("Error loading graded vocab submissions archive:", e);
+      toast.error("Could not load graded vocabulary archive.");
     } finally {
       setIsGradedVocabLoading(false);
     }
@@ -1440,6 +1498,17 @@ export default function ClassDashboard() {
   useEffect(() => {
     setVisibleHistoryCount(12);
   }, [historyRangeFilter, historyDateFilter, classId]);
+
+  useEffect(() => {
+    setVisibleGradedVocabCount(20);
+  }, [
+    gradedVocabRangeFilter,
+    gradedVocabDateFilter,
+    vocabArchiveSearch,
+    vocabArchiveStudentFilter,
+    vocabArchiveSortBy,
+    classId
+  ]);
 
   const handleSwitchVocabSubmissionsTab = (nextTab) => {
     setVocabSubmissionsTab(nextTab);
@@ -1536,21 +1605,174 @@ export default function ClassDashboard() {
     return historyDocs;
   }, [rawClassSessionsHistory, historyRangeFilter, historyDateFilter]);
 
-  // Derived In-Memory Filtered Graded Vocab Submissions Archive
-  const gradedVocabSubmissions = useMemo(() => {
-    let items = [...rawGradedVocabSubmissions];
+  // Derived Unique Students & In-Memory Filtered Graded Vocab Submissions Archive
+  const vocabArchiveStudents = useMemo(
+    () => getVocabArchiveStudents(rawGradedVocabSubmissions),
+    [rawGradedVocabSubmissions]
+  );
 
-    if (gradedVocabDateFilter) {
-      items = items.filter(sub => sub.date === gradedVocabDateFilter);
-    } else {
-      const nowObj = new Date();
-      const sevenDaysAgoStr = new Date(nowObj.setDate(nowObj.getDate() - 7)).toISOString().split("T")[0];
-      items = items.filter(sub => !sub.date || sub.date >= sevenDaysAgoStr);
+  const gradedVocabSubmissions = useMemo(
+    () =>
+      filterAndSortGradedVocabSubmissions({
+        submissions: rawGradedVocabSubmissions,
+        rangeFilter: gradedVocabRangeFilter,
+        dateFilter: gradedVocabDateFilter,
+        searchQuery: vocabArchiveSearch,
+        studentFilter: vocabArchiveStudentFilter,
+        sortBy: vocabArchiveSortBy,
+        todayStr
+      }),
+    [
+      rawGradedVocabSubmissions,
+      gradedVocabRangeFilter,
+      gradedVocabDateFilter,
+      vocabArchiveSearch,
+      vocabArchiveStudentFilter,
+      vocabArchiveSortBy,
+      todayStr
+    ]
+  );
+
+  const paginatedGradedVocabSubmissions = useMemo(
+    () => gradedVocabSubmissions.slice(0, visibleGradedVocabCount),
+    [gradedVocabSubmissions, visibleGradedVocabCount]
+  );
+
+  const gradedVocabDateTotals = useMemo(() => {
+    const counts = {};
+    for (const sub of gradedVocabSubmissions) {
+      if (!sub) continue;
+      const dateKey = extractYmdInManila(sub.date) || extractYmdInManila(sub.gradedAt) || "unknown";
+      counts[dateKey] = (counts[dateKey] || 0) + 1;
+    }
+    return counts;
+  }, [gradedVocabSubmissions]);
+
+  const groupedGradedVocabSubmissions = useMemo(
+    () => groupVocabSubmissionsByDate(paginatedGradedVocabSubmissions),
+    [paginatedGradedVocabSubmissions]
+  );
+
+  const toggleVocabCardExpanded = (submissionId) => {
+    if (!submissionId) return;
+    setExpandedVocabCardIds((prev) => ({
+      ...prev,
+      [submissionId]: !prev[submissionId]
+    }));
+  };
+
+  const renderVocabSentenceList = (item, maxVisible = 3) => {
+    const sentenceItems = parseVocabSentenceItems(item?.sentences);
+    if (sentenceItems.length === 0) {
+      return (
+        <div className="bg-white dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-700/60 rounded-xl p-3 text-xs text-slate-500 dark:text-slate-400">
+          No sentences submitted.
+        </div>
+      );
     }
 
-    items.sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0));
-    return items;
-  }, [rawGradedVocabSubmissions, gradedVocabDateFilter]);
+    const isExpanded = Boolean(item?.id && expandedVocabCardIds[item.id]);
+    const visibleItems = isExpanded ? sentenceItems : sentenceItems.slice(0, maxVisible);
+    const hiddenCount = Math.max(0, sentenceItems.length - maxVisible);
+
+    return (
+      <div className="bg-white dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-700/60 rounded-xl p-3 space-y-2">
+        <div className="space-y-1.5">
+          {visibleItems.map((entry, idx) => (
+            <div key={`${entry.word || "s"}-${idx}`} className="flex items-baseline gap-2 text-xs leading-relaxed">
+              {entry.word && (
+                <span className="shrink-0 px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-[11px] font-bold text-brand-700 dark:text-brand-300">
+                  {entry.word}
+                </span>
+              )}
+              <span className="text-slate-700 dark:text-slate-200 break-words">
+                {entry.text || "—"}
+              </span>
+            </div>
+          ))}
+        </div>
+
+        {hiddenCount > 0 && item?.id && (
+          <button
+            type="button"
+            onClick={() => toggleVocabCardExpanded(item.id)}
+            className="inline-flex items-center gap-1 text-[11px] font-semibold text-brand-700 dark:text-brand-400 hover:underline pt-0.5 cursor-pointer"
+          >
+            {isExpanded ? (
+              <>
+                <span>Show less</span>
+                <ChevronUp className="h-3.5 w-3.5" />
+              </>
+            ) : (
+              <>
+                <span>
+                  + {hiddenCount} more {hiddenCount === 1 ? "sentence" : "sentences"}
+                </span>
+                <ChevronDown className="h-3.5 w-3.5" />
+              </>
+            )}
+          </button>
+        )}
+      </div>
+    );
+  };
+
+  const renderGradedVocabCard = (item) => {
+    const gradeCfg = getVocabGradeConfig(item?.letterGrade);
+    const wordCount = parseVocabSentenceItems(item?.sentences).length;
+    return (
+      <div
+        key={item.id}
+        className="bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col gap-3"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-bold text-sm text-slate-800 dark:text-slate-100">
+            {formatDisplayName(item.studentName)}
+          </span>
+          <div className="flex items-center space-x-2 shrink-0">
+            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              <Calendar className="h-3 w-3" />
+              <span>{formatFriendlyDate(item.date)}</span>
+            </span>
+            {gradeCfg ? (
+              <span className={`text-[10px] font-black px-2 py-0.5 rounded-lg border ${gradeCfg.badgeClass}`}>
+                Grade: {gradeCfg.grade}
+              </span>
+            ) : (
+              <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-900/30 px-2 py-0.5 rounded border border-emerald-200 dark:border-emerald-800">
+                Graded
+              </span>
+            )}
+          </div>
+        </div>
+
+        {renderVocabSentenceList(item, 3)}
+
+        {item.feedback && !isRichTextEmpty(item.feedback) && (
+          <div className="bg-slate-100/80 dark:bg-slate-800/60 border-l-2 border-indigo-400/70 rounded-r-xl px-3 py-2 flex items-start gap-2">
+            <MessageSquare className="h-3.5 w-3.5 text-slate-400 dark:text-slate-400 mt-0.5 shrink-0" />
+            <RichTextDisplay
+              content={item.feedback}
+              className="text-xs text-slate-700 dark:text-slate-300 min-w-0 flex-1"
+            />
+          </div>
+        )}
+
+        <div className="mt-auto pt-2.5 border-t border-slate-200/70 dark:border-slate-800/90 flex items-center justify-between gap-2">
+          <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+            {wordCount} {wordCount === 1 ? "word" : "words"}
+          </span>
+          <button
+            onClick={() => handleOpenVocabModal(item)}
+            className="inline-flex items-center space-x-1.5 px-3 py-1 rounded-xl bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 hover:bg-brand-600 hover:text-white hover:border-brand-600 dark:hover:bg-brand-600 text-slate-700 dark:text-slate-200 text-xs font-bold transition-all cursor-pointer"
+          >
+            <Pencil className="h-3.5 w-3.5" />
+            <span>Edit</span>
+          </button>
+        </div>
+      </div>
+    );
+  };
 
   const persistVocabTemplates = async (nextTemplates, toastMsg = "Comment templates saved!") => {
     const uid = user?.id || user?.uid;
@@ -5078,6 +5300,7 @@ export default function ClassDashboard() {
             classInfo={classInfo}
             user={user}
             initialWeek={searchParams.get("week")}
+            academicCalendar={academicCalendar}
           />
         </div>
       )}
@@ -5152,35 +5375,11 @@ export default function ClassDashboard() {
                     <span>Graded Archive</span>
                     {hasLoadedGradedVocab && (
                       <span className="px-1.5 py-0.2 rounded-full text-[10px] font-extrabold bg-slate-200/80 dark:bg-slate-900/70 text-slate-600 dark:text-slate-300">
-                        {gradedVocabSubmissions?.length || 0}
+                        {rawGradedVocabSubmissions?.length || 0}
                       </span>
                     )}
                   </button>
                 </div>
-
-                {vocabSubmissionsTab === "graded" && hasLoadedGradedVocab && (
-                  <>
-                    <input
-                      type="date"
-                      value={gradedVocabDateFilter}
-                      onChange={(e) => setGradedVocabDateFilter(e.target.value)}
-                      className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-xl px-2.5 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-brand-500"
-                    />
-                    {gradedVocabDateFilter ? (
-                      <button
-                        type="button"
-                        onClick={() => setGradedVocabDateFilter("")}
-                        className="text-xs text-brand-700 dark:text-brand-400 font-bold hover:underline cursor-pointer"
-                      >
-                        Last 7 Days
-                      </button>
-                    ) : (
-                      <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-1 rounded-lg">
-                        Last 7 Days
-                      </span>
-                    )}
-                  </>
-                )}
 
                 <button
                   type="button"
@@ -5214,6 +5413,122 @@ export default function ClassDashboard() {
               </div>
             </div>
 
+            {vocabSubmissionsTab === "graded" && hasLoadedGradedVocab && (
+              <div className="flex flex-wrap items-center justify-between gap-2.5 pb-3.5 border-b border-slate-200/80 dark:border-slate-800">
+                {/* Left: Student Search & Dropdown */}
+                <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[220px]">
+                  <div className="relative flex-1 min-w-[170px] max-w-[240px]">
+                    <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={vocabArchiveSearch}
+                      onChange={(e) => setVocabArchiveSearch(e.target.value)}
+                      placeholder="Search student..."
+                      aria-label="Search graded vocabulary archive by student"
+                      className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-xl pl-8 pr-7 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-brand-500"
+                    />
+                    {vocabArchiveSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setVocabArchiveSearch("")}
+                        title="Clear student search"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+
+                  <select
+                    value={vocabArchiveStudentFilter}
+                    onChange={(e) => setVocabArchiveStudentFilter(e.target.value)}
+                    aria-label="Filter graded vocabulary archive by student"
+                    className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-xl px-2.5 py-1.5 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-brand-500 cursor-pointer"
+                  >
+                    <option value="ALL">All Students</option>
+                    {vocabArchiveStudents.map((stu) => (
+                      <option key={stu.key} value={stu.key}>
+                        {stu.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Right: Sort & Date Range Controls */}
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <div className="inline-flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-0.5 rounded-xl border border-slate-200 dark:border-slate-700/70">
+                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 pl-2 pr-1">
+                      Sort:
+                    </span>
+                    {[
+                      { id: "date", label: "Date" },
+                      { id: "student", label: "Student" }
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setVocabArchiveSortBy(opt.id)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                          vocabArchiveSortBy === opt.id
+                            ? "bg-white dark:bg-slate-700 text-brand-700 dark:text-brand-300 shadow-2xs"
+                            : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="inline-flex items-center bg-slate-100 dark:bg-slate-800 p-0.5 rounded-xl border border-slate-200 dark:border-slate-700/70">
+                    {[
+                      { id: "7days", label: "Last 7 Days" },
+                      { id: "30days", label: "30 Days" },
+                      { id: "all", label: "All" }
+                    ].map((rng) => {
+                      const isActive = !gradedVocabDateFilter && gradedVocabRangeFilter === rng.id;
+                      return (
+                        <button
+                          key={rng.id}
+                          type="button"
+                          onClick={() => {
+                            setGradedVocabDateFilter("");
+                            setGradedVocabRangeFilter(rng.id);
+                          }}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                            isActive
+                              ? "bg-white dark:bg-slate-700 text-brand-700 dark:text-brand-300 shadow-2xs"
+                              : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+                          }`}
+                        >
+                          {rng.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="inline-flex items-center">
+                    <input
+                      type="date"
+                      value={gradedVocabDateFilter}
+                      onChange={(e) => setGradedVocabDateFilter(e.target.value)}
+                      aria-label="Filter graded vocabularies by date"
+                      className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-xl px-2.5 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-brand-500 cursor-pointer"
+                    />
+                    {gradedVocabDateFilter && (
+                      <button
+                        type="button"
+                        onClick={() => setGradedVocabDateFilter("")}
+                        title="Clear exact date"
+                        className="ml-1 p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
             {vocabSubmissionsTab === "pending" ? (
               isPendingVocabLoading ? (
                 <div className="py-6 text-center text-xs text-slate-500 dark:text-slate-400">
@@ -5221,36 +5536,40 @@ export default function ClassDashboard() {
                 </div>
               ) : (pendingVocabSubmissions?.length || 0) > 0 ? (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {pendingVocabSubmissions?.map((item) => (
-                    <div
-                      key={item.id}
-                      className="bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-bold text-sm text-slate-800 dark:text-slate-100">
-                          {formatDisplayName(item.studentName)}
-                        </span>
-                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                          <Calendar className="h-3 w-3" />
-                          <span>{formatFriendlyDate(item.date)}</span>
-                        </span>
-                      </div>
+                  {pendingVocabSubmissions?.map((item) => {
+                    const wordCount = parseVocabSentenceItems(item?.sentences).length;
+                    return (
+                      <div
+                        key={item.id}
+                        className="bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col gap-3"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-sm text-slate-800 dark:text-slate-100">
+                            {formatDisplayName(item.studentName)}
+                          </span>
+                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                            <Calendar className="h-3 w-3" />
+                            <span>{formatFriendlyDate(item.date)}</span>
+                          </span>
+                        </div>
 
-                      <div className="text-xs text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-700/60 line-clamp-3 italic">
-                        "{formatSentencesText(item?.sentences)}"
-                      </div>
+                        {renderVocabSentenceList(item, 3)}
 
-                      <div className="flex justify-end pt-1">
-                        <button
-                          onClick={() => handleOpenVocabModal(item)}
-                          className="inline-flex items-center space-x-1.5 px-4 py-1.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold shadow-sm transition-all cursor-pointer"
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                          <span>Review &amp; Grade</span>
-                        </button>
+                        <div className="mt-auto pt-2.5 border-t border-slate-200/70 dark:border-slate-800/90 flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                            {wordCount} {wordCount === 1 ? "word" : "words"}
+                          </span>
+                          <button
+                            onClick={() => handleOpenVocabModal(item)}
+                            className="inline-flex items-center space-x-1.5 px-4 py-1.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold shadow-sm transition-all cursor-pointer"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                            <span>Review &amp; Grade</span>
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               ) : (
                 <div className="py-3.5 px-4 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-900/40 flex flex-wrap items-center justify-center gap-2 text-xs">
@@ -5266,79 +5585,71 @@ export default function ClassDashboard() {
                 Loading graded submissions archive...
               </div>
             ) : (gradedVocabSubmissions?.length || 0) > 0 ? (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {gradedVocabSubmissions?.map((item) => {
-                  const gradeCfg = getVocabGradeConfig(item?.letterGrade);
-                  return (
-                    <div
-                      key={item.id}
-                      className="bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3"
+              <div className="space-y-5">
+                {vocabArchiveSortBy === "date" ? (
+                  groupedGradedVocabSubmissions.map((group) => {
+                    const totalForDate = gradedVocabDateTotals[group.dateKey] || group.items.length;
+                    return (
+                      <div key={group.dateKey} className="space-y-3">
+                        <div className="flex items-center gap-2.5">
+                          <span className="text-xs font-bold text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                            {group.label} · {totalForDate}{" "}
+                            {totalForDate === 1 ? "submission" : "submissions"}
+                          </span>
+                          <div className="flex-1 h-px bg-slate-200 dark:bg-slate-800" />
+                        </div>
+
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                          {group.items.map((item) => renderGradedVocabCard(item))}
+                        </div>
+                      </div>
+                    );
+                  })
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {paginatedGradedVocabSubmissions.map((item) => renderGradedVocabCard(item))}
+                  </div>
+                )}
+
+                {gradedVocabSubmissions.length > visibleGradedVocabCount && (
+                  <div className="flex justify-center pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setVisibleGradedVocabCount((prev) => prev + 20)}
+                      className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-xs font-bold text-brand-700 dark:text-brand-300 transition-colors cursor-pointer"
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-bold text-sm text-slate-800 dark:text-slate-100">
-                          {formatDisplayName(item.studentName)}
-                        </span>
-                        <div className="flex items-center space-x-2 shrink-0">
-                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                            <Calendar className="h-3 w-3" />
-                            <span>{formatFriendlyDate(item.date)}</span>
-                          </span>
-                          {gradeCfg ? (
-                            <span className={`text-[10px] font-black px-2 py-0.5 rounded-lg border ${gradeCfg.badgeClass}`}>
-                              Grade: {gradeCfg.grade}
-                            </span>
-                          ) : (
-                            <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-900/30 px-2 py-0.5 rounded border border-emerald-200 dark:border-emerald-800">
-                              Graded
-                            </span>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="space-y-1.5">
-                        <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-                          Submitted Sentences:
-                        </span>
-                        <div className="text-xs text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-900 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700/60 line-clamp-2 italic">
-                          "{formatSentencesText(item?.sentences)}"
-                        </div>
-                      </div>
-
-                      {item.feedback && !isRichTextEmpty(item.feedback) && (
-                        <div className="space-y-1">
-                          <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 uppercase tracking-wider">
-                            Teacher Feedback:
-                          </span>
-                          <div className="bg-emerald-50/70 dark:bg-emerald-950/30 p-2.5 rounded-lg border border-emerald-200/80 dark:border-emerald-900">
-                            <RichTextDisplay
-                              content={item.feedback}
-                              className="text-xs font-medium text-emerald-800 dark:text-emerald-200"
-                            />
-                          </div>
-                        </div>
-                      )}
-
-                      <div className="flex justify-end pt-1">
-                        <button
-                          onClick={() => handleOpenVocabModal(item)}
-                          className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 hover:bg-brand-600 hover:text-white hover:border-brand-600 dark:hover:bg-brand-600 text-slate-700 dark:text-slate-200 text-xs font-bold transition-all cursor-pointer"
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                          <span>Edit Grade &amp; Feedback</span>
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
+                      Load More ({gradedVocabSubmissions.length - visibleGradedVocabCount} remaining)
+                    </button>
+                  </div>
+                )}
               </div>
             ) : (
-              <div className="py-5 text-center text-slate-500 dark:text-slate-400 text-xs italic">
-                No graded submissions found for the selected date filter.
+              <div className="py-5 text-center space-y-2 text-xs">
+                <p className="text-slate-500 dark:text-slate-400">
+                  {rawGradedVocabSubmissions.length > 0
+                    ? "No graded submissions match the current filters."
+                    : "No graded vocabulary submissions found for this class yet."}
+                </p>
+                {rawGradedVocabSubmissions.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVocabArchiveSearch("");
+                      setVocabArchiveStudentFilter("ALL");
+                      setGradedVocabDateFilter("");
+                      setGradedVocabRangeFilter("all");
+                    }}
+                    className="inline-flex items-center px-3 py-1 rounded-lg bg-brand-50 dark:bg-brand-900/30 text-brand-700 dark:text-brand-300 font-bold hover:underline cursor-pointer"
+                  >
+                    Show All ({rawGradedVocabSubmissions.length})
+                  </button>
+                )}
               </div>
             )}
           </div>
 
-          {/* Bottom Section: Class Vocabulary & Lesson History Directly on Canvas */}
+          {/* Bottom Section: Class Vocabulary & Lesson History (Shown on Pending Tab) */}
+          {vocabSubmissionsTab === "pending" && (
           <div className="space-y-4">
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
               <div>
@@ -5419,8 +5730,7 @@ export default function ClassDashboard() {
             ) : (classSessionsHistory?.length || 0) > 0 ? (
               <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xs overflow-hidden divide-y divide-slate-200/80 dark:divide-slate-800">
                 {classSessionsHistory.slice(0, visibleHistoryCount).map((session, index) => {
-                  const rawPages = String(session?.pages || session?.page || "").trim();
-                  const hasPages = Boolean(rawPages && rawPages.toLowerCase() !== "n/a");
+                  const formattedPages = formatLessonPagesPillText(session?.pages || session?.page);
                   const hasTopic = Boolean(session?.topic && String(session.topic).trim());
                   const displayTopic = hasTopic ? String(session.topic).trim() : "No topic logged";
                   const sessionKey = session?.id || `${session?.classId || classId}-${session?.date || index}`;
@@ -5561,9 +5871,10 @@ export default function ClassDashboard() {
 
                       {/* Right: Optional Pages Pill + Hover-Reveal Delete Button */}
                       <div className="flex items-center gap-1.5 shrink-0 self-start pt-0.5">
-                        {hasPages && (
-                          <span className="text-[11px] font-semibold bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2.5 py-0.5 rounded-md text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                            Pages {rawPages}
+                        {formattedPages && (
+                          <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2.5 py-0.5 rounded-md text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                            <BookOpen className="h-3 w-3 text-slate-400 dark:text-slate-400 shrink-0" />
+                            <span>{formattedPages}</span>
                           </span>
                         )}
                         <button
@@ -5598,6 +5909,7 @@ export default function ClassDashboard() {
               </div>
             )}
           </div>
+          )}
         </div>
       )}
 
@@ -6083,6 +6395,18 @@ export default function ClassDashboard() {
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${(isExamsLoading || isExamSubmissionsLoading) ? "animate-spin" : ""}`} />
                 <span>Refresh</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDraftImportMode("standalone");
+                  setIsDraftImportModalOpen(true);
+                }}
+                className="inline-flex items-center space-x-1.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 px-3.5 py-2.5 text-xs font-bold shadow-xs transition-all cursor-pointer shrink-0"
+                title="Parse a .docx or text exam draft and export to Google Forms"
+              >
+                <FileUp className="h-3.5 w-3.5 text-brand-600 dark:text-brand-400" />
+                <span>Draft → Google Form</span>
               </button>
               <button
                 onClick={handleOpenAddExamModal}
@@ -6626,6 +6950,16 @@ export default function ClassDashboard() {
                                           >
                                             <Eye className="h-3.5 w-3.5" />
                                           </button>
+                                          {row.mode === "inApp" && (
+                                            <button
+                                              type="button"
+                                              onClick={() => setGoogleFormsExportData(row.task)}
+                                              title="Export to Google Forms"
+                                              className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-purple-600 hover:border-purple-300 dark:hover:text-purple-400 transition-colors cursor-pointer"
+                                            >
+                                              <ExternalLink className="h-3.5 w-3.5" />
+                                            </button>
+                                          )}
                                         </>
                                       )}
 
@@ -6978,6 +7312,24 @@ export default function ClassDashboard() {
                     )}
 
                     <div className="flex items-center gap-2 shrink-0">
+                      {taskMode === "inApp" && (
+                        <button
+                          type="button"
+                          disabled={taskQuestions.length === 0}
+                          onClick={() =>
+                            setGoogleFormsExportData({
+                              title: taskTitle || "Untitled Quiz",
+                              description: taskDescription || "",
+                              questions: taskQuestions
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-purple-200 dark:border-purple-800 bg-purple-50 dark:bg-purple-950/30 hover:bg-purple-100 dark:hover:bg-purple-900/50 text-purple-700 dark:text-purple-300 text-xs font-bold transition-colors cursor-pointer disabled:opacity-40"
+                          title="Generate Google Forms Apps Script"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                          <span className="hidden sm:inline">Google Forms</span>
+                        </button>
+                      )}
                       {taskMode !== "manual" && (
                         <button
                           type="button"
@@ -7326,6 +7678,17 @@ export default function ClassDashboard() {
                               >
                                 <FolderPlus className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
                                 <span>Add Section</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDraftImportMode("builder");
+                                  setIsDraftImportModalOpen(true);
+                                }}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-purple-200 dark:border-purple-800 bg-purple-50 dark:bg-purple-950/30 hover:bg-purple-100 dark:hover:bg-purple-900/50 text-purple-800 dark:text-purple-200 text-xs font-bold transition-colors cursor-pointer"
+                              >
+                                <FileUp className="h-3.5 w-3.5" />
+                                <span>Import Draft (.docx / Text)</span>
                               </button>
                             </div>
                           </div>
@@ -8351,13 +8714,25 @@ export default function ClassDashboard() {
 
                       {/* Right Column: Calm Sticky Grouped Builder Tools */}
                       <div className="lg:sticky lg:top-20 w-full lg:w-60 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm space-y-4 shrink-0 z-20">
-                        <div className="flex items-center justify-between pb-2.5 border-b border-slate-100 dark:border-slate-800">
+                        <div className="flex items-center justify-between pb-2.5 border-b border-slate-100 dark:border-slate-800 gap-2">
                           <div className="flex items-center space-x-1.5">
                             <Sparkles className="h-4 w-4 text-brand-600 dark:text-brand-400" />
                             <span className="text-xs font-black text-slate-800 dark:text-slate-100 uppercase tracking-wider font-heading">
                               Builder Tools
                             </span>
                           </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDraftImportMode("builder");
+                              setIsDraftImportModalOpen(true);
+                            }}
+                            title="Import questions from .docx or pasted text"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-purple-50 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300 hover:bg-purple-100 dark:hover:bg-purple-900/50 text-[10.5px] font-bold transition-colors cursor-pointer shrink-0"
+                          >
+                            <FileUp className="h-3 w-3" />
+                            <span>Import</span>
+                          </button>
                         </div>
 
                         <div className="space-y-1.5">
@@ -11132,6 +11507,27 @@ export default function ClassDashboard() {
           </div>
         </div>
       )}
+
+      {/* Modal: Exam / Quiz Draft Parser (.docx / Text -> Quiz JSON) */}
+      <ExamDraftImportModal
+        isOpen={isDraftImportModalOpen}
+        onClose={() => setIsDraftImportModalOpen(false)}
+        existingQuestionCount={taskQuestions.length}
+        defaultTitle={draftImportMode === "builder" ? taskTitle : ""}
+        allowImportToBuilder={draftImportMode === "builder"}
+        onImportToBuilder={handleImportParsedDraft}
+        onExportToGoogleForms={(parsedTaskData) => {
+          setIsDraftImportModalOpen(false);
+          setGoogleFormsExportData(parsedTaskData);
+        }}
+      />
+
+      {/* Modal: Google Forms Apps Script Exporter (Option 2) */}
+      <GoogleFormsExportModal
+        isOpen={Boolean(googleFormsExportData)}
+        onClose={() => setGoogleFormsExportData(null)}
+        taskData={googleFormsExportData}
+      />
     </div>
   );
 }

@@ -1,4 +1,8 @@
 import { formatTime12Hour } from "./helpers.js";
+import {
+  DEFAULT_ACADEMIC_CALENDAR,
+  resolveTermKeyFromDate
+} from "./academicCalendar.js";
 
 export const CURRENT_ACADEMIC_YEAR = "SY 2026-2027";
 
@@ -488,6 +492,143 @@ export function buildLessonPlanFirestorePayload(
     createdAt,
     updatedAt: clampNonEmpty(nowIso, 50, nowIso)
   };
+}
+
+/**
+ * Determine whether a session is explicitly marked as "No class" / "Holiday" with all other IB fields empty.
+ */
+export function isNoClassSession(session) {
+  if (!session || typeof session !== "object") return false;
+  const topicText = String(session.topic || "").trim();
+  if (!/^(no\s+class(?:es)?|holiday)\b/i.test(topicText)) {
+    return false;
+  }
+  return LESSON_PLAN_FIELDS.every((field) => {
+    if (field.key === "topic") return true;
+    return String(session?.[field.key] || "").trim().length === 0;
+  });
+}
+
+/**
+ * Count populated active sessions while excluding "No class" / "Holiday" columns from denominator.
+ */
+export function getSessionCompletionSummary(plan) {
+  const sessions = Array.isArray(plan?.sessions) ? plan.sessions : [];
+  const totalSessionCount = sessions.length || Number(plan?.sessionCount) || 4;
+  const noClassCount = sessions.filter((s) => isNoClassSession(s)).length;
+  const activeSessionCount = Math.max(0, sessions.length - noClassCount);
+  const filledActiveCount = sessions.filter(
+    (s) =>
+      !isNoClassSession(s) &&
+      LESSON_PLAN_FIELDS.some((field) => String(s?.[field.key] || "").trim().length > 0)
+  ).length;
+
+  return {
+    filledActiveCount,
+    activeSessionCount,
+    noClassCount,
+    totalSessionCount
+  };
+}
+
+/**
+ * Format an updatedAt value (ISO string, Date, or Firestore Timestamp) into a short year-less date ("Dec 7").
+ */
+export function formatLessonPlanUpdatedShort(updatedAt) {
+  if (!updatedAt) return "—";
+  let dt = null;
+  if (typeof updatedAt?.toDate === "function") {
+    dt = updatedAt.toDate();
+  } else if (updatedAt instanceof Date) {
+    dt = updatedAt;
+  } else {
+    dt = new Date(updatedAt);
+  }
+  if (!dt || Number.isNaN(dt.getTime())) return "—";
+  try {
+    return new Intl.DateTimeFormat("en-US", {
+      timeZone: "Asia/Manila",
+      month: "short",
+      day: "numeric"
+    }).format(dt);
+  } catch {
+    return new Intl.DateTimeFormat("en-US", {
+      month: "short",
+      day: "numeric"
+    }).format(dt);
+  }
+}
+
+/**
+ * Format concise session status copy for Saved Plans rows ("3/3 active sessions" or "4/4 sessions").
+ */
+export function formatSavedPlanSessionsLabel(plan) {
+  const {
+    filledActiveCount,
+    activeSessionCount,
+    noClassCount,
+    totalSessionCount
+  } = getSessionCompletionSummary(plan);
+
+  if (noClassCount > 0) {
+    return `${filledActiveCount}/${activeSessionCount} active sessions`;
+  }
+  return `${filledActiveCount}/${totalSessionCount} sessions`;
+}
+
+/**
+ * Group weekly lesson plans sequentially by month (e.g., "December 2026", "November 2026").
+ */
+export function groupLessonPlansByMonth(plans = []) {
+  if (!Array.isArray(plans) || plans.length === 0) return [];
+  const groups = [];
+  let currentGroup = null;
+
+  for (const plan of plans) {
+    if (!plan) continue;
+    const rawWeek = String(plan.weekStart || "").trim();
+    const match = rawWeek.match(/^(\d{4})-(\d{2})-\d{2}$/);
+    let monthKey = "other";
+    let label = "Other";
+
+    if (match) {
+      const year = parseInt(match[1], 10);
+      const month = parseInt(match[2], 10);
+      const utc = new Date(Date.UTC(year, month - 1, 1));
+      if (!Number.isNaN(utc.getTime())) {
+        monthKey = `${match[1]}-${match[2]}`;
+        label = new Intl.DateTimeFormat("en-US", {
+          timeZone: "UTC",
+          month: "long",
+          year: "numeric"
+        }).format(utc);
+      }
+    }
+
+    if (!currentGroup || currentGroup.monthKey !== monthKey) {
+      currentGroup = { monthKey, label, items: [] };
+      groups.push(currentGroup);
+    }
+    currentGroup.items.push(plan);
+  }
+
+  return groups;
+}
+
+/**
+ * Filter saved weekly lesson plans by term key ("ALL" | "TERM 1" | "TERM 2" | "TERM 3").
+ */
+export function filterLessonPlansByTerm(
+  plans = [],
+  termFilter = "ALL",
+  calendar = DEFAULT_ACADEMIC_CALENDAR
+) {
+  if (!Array.isArray(plans)) return [];
+  if (!termFilter || termFilter === "ALL") return plans;
+  return plans.filter((p) => {
+    if (!p?.weekStart) return false;
+    return resolveTermKeyFromDate(p.weekStart, calendar) === termFilter;
+  });
 }
 
 /**

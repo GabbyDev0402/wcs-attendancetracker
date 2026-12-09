@@ -22,6 +22,7 @@ import {
   loadAdminStudents,
   recomputeAndSaveAdminStats,
   loadAdminOverviewMetrics,
+  loadAdminPendingCounts,
   invalidateTeachersCache,
   invalidateStudentsCache,
   invalidateAdminStatsCache
@@ -444,6 +445,7 @@ export default function AdminDashboard() {
   const [pendingVocabCount, setPendingVocabCount] = useState(0);
   const [pendingDiaryCount, setPendingDiaryCount] = useState(0);
   const [isOverviewLoading, setIsOverviewLoading] = useState(true);
+  const [hasLoadedOverview, setHasLoadedOverview] = useState(false);
   const [isRecountingStats, setIsRecountingStats] = useState(false);
 
   // Lazy-loading flags for Teachers & Students directories
@@ -642,12 +644,15 @@ export default function AdminDashboard() {
       console.warn("Could not load admin overview metrics:", err);
     } finally {
       setIsOverviewLoading(false);
+      setHasLoadedOverview(true);
     }
   };
 
   useEffect(() => {
-    loadOverviewMetrics(false);
-  }, []);
+    if (user?.id) {
+      loadOverviewMetrics(false);
+    }
+  }, [user?.id]);
 
   // Compliance Real-time Listeners State
   const [pendingVocabList, setPendingVocabList] = useState([]);
@@ -1345,8 +1350,16 @@ export default function AdminDashboard() {
       setHasLoadedTeachers(true);
       setHasLoadedStudents(true);
       setStats(nextStats);
-      await loadOverviewMetrics(true);
-      toast.success("School counts refreshed from Firestore.");
+      try {
+        const pending = await loadAdminPendingCounts(true);
+        setPendingLessonPlansCount(pending.pendingLessonPlansCount);
+        setPendingVocabCount(pending.pendingVocabCount);
+        setPendingDiaryCount(pending.pendingDiaryCount);
+      } catch (pendingErr) {
+        console.warn("Could not refresh pending counts:", pendingErr);
+      }
+      setHasLoadedOverview(true);
+      toast.success("School counts refreshed.");
     } catch (err) {
       toast.error("Failed to recount stats: " + (err.message || "Unknown error"));
     } finally {
@@ -3411,6 +3424,7 @@ export default function AdminDashboard() {
         <AdminOverviewTab
           stats={stats}
           isLoadingOverview={isOverviewLoading}
+          hasLoadedOverview={hasLoadedOverview}
           isRecountingStats={isRecountingStats}
           pendingLessonPlansCount={pendingLessonPlansCount}
           pendingVocabCount={pendingVocabCount}

@@ -71,9 +71,9 @@ export const formatStudentName = (student) => {
 
 /**
  * Format a YYYY-MM-DD date string into friendly human-readable copy without timezone shift.
- * Examples: "Dec 8, 2026" or (withWeekday: true) "Mon, Dec 7, 2026".
+ * Examples: "Dec 8, 2026" or (withWeekday: true, includeYear: false) "Mon, Dec 7".
  */
-export const formatFriendlyDate = (ymdStr, { withWeekday = false } = {}) => {
+export const formatFriendlyDate = (ymdStr, { withWeekday = false, includeYear = true } = {}) => {
   if (ymdStr === null || ymdStr === undefined) return "";
   const raw = String(ymdStr).trim();
   if (!raw) return "";
@@ -89,7 +89,7 @@ export const formatFriendlyDate = (ymdStr, { withWeekday = false } = {}) => {
     ...(withWeekday ? { weekday: "short" } : {}),
     month: "short",
     day: "numeric",
-    year: "numeric"
+    ...(includeYear ? { year: "numeric" } : {})
   }).format(utc);
 };
 

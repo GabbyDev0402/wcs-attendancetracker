@@ -21,6 +21,7 @@ import { getActiveTermMetadata } from "../utils/academicCalendar";
 export default function AdminOverviewTab({
   stats = { totalTeachers: 0, totalClasses: 0, totalStudents: 0, unassignedStudents: 0 },
   isLoadingOverview = false,
+  hasLoadedOverview = false,
   isRecountingStats = false,
   pendingLessonPlansCount = 0,
   pendingVocabCount = 0,
@@ -37,6 +38,7 @@ export default function AdminOverviewTab({
   const termMeta = getActiveTermMetadata(academicCalendar);
   const totalPendingCompliance = Number(pendingVocabCount || 0) + Number(pendingDiaryCount || 0);
   const unassignedCount = Number(stats.unassignedStudents || 0);
+  const isInitialLoading = isLoadingOverview && !hasLoadedOverview;
 
   return (
     <div className="space-y-6 animate-fade-in">
@@ -53,7 +55,7 @@ export default function AdminOverviewTab({
             </span>
           )}
         </div>
-        <AdminTooltip label="Recount all teachers, classes, and students from Firestore" align="right" position="top">
+        <AdminTooltip label="Recount all teachers, classes, and students" align="right" position="top">
           <button
             type="button"
             onClick={onRecountStats}
@@ -83,7 +85,7 @@ export default function AdminOverviewTab({
                 Teachers
               </span>
               <h3 className="text-xl font-bold text-slate-800 dark:text-slate-100 mt-0.5">
-                {stats.totalTeachers}
+                {isInitialLoading ? "—" : stats.totalTeachers}
               </h3>
             </div>
           </div>
@@ -105,7 +107,7 @@ export default function AdminOverviewTab({
                 Classes
               </span>
               <h3 className="text-xl font-bold text-slate-800 dark:text-slate-100 mt-0.5">
-                {stats.totalClasses}
+                {isInitialLoading ? "—" : stats.totalClasses}
               </h3>
             </div>
           </div>
@@ -127,7 +129,7 @@ export default function AdminOverviewTab({
                 Students
               </span>
               <h3 className="text-xl font-bold text-slate-800 dark:text-slate-100 mt-0.5">
-                {stats.totalStudents}
+                {isInitialLoading ? "—" : stats.totalStudents}
               </h3>
             </div>
           </div>
@@ -162,10 +164,10 @@ export default function AdminOverviewTab({
               </span>
               <div className="flex items-baseline gap-2 mt-0.5">
                 <h3 className="text-xl font-bold text-slate-800 dark:text-slate-100">
-                  {unassignedCount}
+                  {isInitialLoading ? "—" : unassignedCount}
                 </h3>
-                {unassignedCount === 0 && (
-                  <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                {!isInitialLoading && unassignedCount === 0 && (
+                  <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
                     All assigned
                   </span>
                 )}
@@ -194,7 +196,7 @@ export default function AdminOverviewTab({
                 Pending Attention
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Live queue counts fetched via lightweight server aggregation.
+                Items currently waiting for review or assignment.
               </p>
             </div>
           </div>
@@ -216,7 +218,11 @@ export default function AdminOverviewTab({
                 </div>
               </div>
               <div className="flex items-center gap-3 shrink-0">
-                {pendingLessonPlansCount > 0 ? (
+                {isInitialLoading ? (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 text-xs font-semibold">
+                    Checking...
+                  </span>
+                ) : pendingLessonPlansCount > 0 ? (
                   <span className="px-2.5 py-1 rounded-full bg-blue-600 text-white text-xs font-extrabold">
                     {pendingLessonPlansCount} Pending
                   </span>
@@ -248,12 +254,18 @@ export default function AdminOverviewTab({
                     Pending Grading &amp; Compliance
                   </p>
                   <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                    {pendingVocabCount} Vocab · {pendingDiaryCount} Diaries awaiting teacher grading
+                    {isInitialLoading
+                      ? "Checking pending items..."
+                      : `${pendingVocabCount} Vocab · ${pendingDiaryCount} Diaries awaiting teacher grading`}
                   </p>
                 </div>
               </div>
               <div className="flex items-center gap-3 shrink-0">
-                {totalPendingCompliance > 0 ? (
+                {isInitialLoading ? (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 text-xs font-semibold">
+                    Checking...
+                  </span>
+                ) : totalPendingCompliance > 0 ? (
                   <span className="px-2.5 py-1 rounded-full bg-amber-500 text-white text-xs font-extrabold">
                     {totalPendingCompliance} Pending
                   </span>
@@ -300,7 +312,11 @@ export default function AdminOverviewTab({
                 </div>
               </div>
               <div className="flex items-center gap-3 shrink-0">
-                {unassignedCount > 0 ? (
+                {isInitialLoading ? (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 text-xs font-semibold">
+                    Checking...
+                  </span>
+                ) : unassignedCount > 0 ? (
                   <>
                     <span className="px-2.5 py-1 rounded-full bg-red-600 text-white text-xs font-extrabold">
                       {unassignedCount} Unassigned
