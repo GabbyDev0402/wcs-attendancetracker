@@ -1,0 +1,26 @@
+{
+  "name": "wsi-media-worker",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-09",
+  "vars": {
+    "FIREBASE_PROJECT_ID": "wcs-attendance-tracker"
+  },
+  "r2_buckets": [
+    {
+      "binding": "MEDIA_BUCKET",
+      "bucket_name": "washingtonschool"
+    }
+  ],
+  "ai": {
+    "binding": "AI"
+  },
+  "triggers": {
+    "crons": ["0 18 * * *"]
+  },
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  }
+}

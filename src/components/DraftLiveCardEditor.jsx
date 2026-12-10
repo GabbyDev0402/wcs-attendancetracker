@@ -10,7 +10,8 @@ import {
   ChevronUp,
   Layers,
   BookOpen,
-  Pencil
+  Pencil,
+  Sparkles
 } from "lucide-react";
 
 export const DRAFT_TYPE_BADGE_MAP = {
@@ -190,13 +191,15 @@ const DraftLiveCardEditor = forwardRef(function DraftLiveCardEditor(
   const isShortAnsMissingKey =
     item.type === "identification" && !String(item.correctAnswer || "").trim();
   const showNoKeyBadge = isChoiceMissingKey || isShortAnsMissingKey;
+  const showAiKeyBadge = Boolean(item.aiKeyGenerated) && !showNoKeyBadge;
 
   const handleToggleOptionKey = (oIdx) => {
     if (item.type === "multipleChoice") {
       onChange({
         ...item,
         correctOptionIndex: oIdx,
-        answerKeyMissing: false
+        answerKeyMissing: false,
+        aiKeyGenerated: false
       });
       return;
     }
@@ -206,7 +209,8 @@ const DraftLiveCardEditor = forwardRef(function DraftLiveCardEditor(
         onChange({
           ...item,
           correctOptionIndices: [oIdx],
-          answerKeyMissing: false
+          answerKeyMissing: false,
+          aiKeyGenerated: false
         });
         return;
       }
@@ -222,13 +226,15 @@ const DraftLiveCardEditor = forwardRef(function DraftLiveCardEditor(
         onChange({
           ...item,
           correctOptionIndices: [0],
-          answerKeyMissing: true
+          answerKeyMissing: true,
+          aiKeyGenerated: false
         });
       } else {
         onChange({
           ...item,
           correctOptionIndices: next,
-          answerKeyMissing: false
+          answerKeyMissing: false,
+          aiKeyGenerated: false
         });
       }
     }
@@ -468,6 +474,12 @@ const DraftLiveCardEditor = forwardRef(function DraftLiveCardEditor(
                 No Key
               </span>
             )}
+            {showAiKeyBadge && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold border bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300 border-purple-200 dark:border-purple-800">
+                <Sparkles className="h-2.5 w-2.5" />
+                <span>AI Key</span>
+              </span>
+            )}
           </div>
           <div
             onClick={(e) => e.stopPropagation()}
@@ -624,6 +636,17 @@ const DraftLiveCardEditor = forwardRef(function DraftLiveCardEditor(
             <span className="px-2 py-0.5 rounded-md text-[10px] font-bold border bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800">
               No Key
             </span>
+          )}
+          {showAiKeyBadge && (
+            <button
+              type="button"
+              onClick={() => onChange({ ...item, aiKeyGenerated: false })}
+              title="Click to mark AI Key as verified"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold border bg-purple-50 dark:bg-purple-950/40 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-purple-700 dark:text-purple-300 hover:text-emerald-700 dark:hover:text-emerald-300 border-purple-200 dark:border-purple-800 hover:border-emerald-300 transition-colors cursor-pointer"
+            >
+              <Sparkles className="h-2.5 w-2.5" />
+              <span>AI Key · ✓ Confirm</span>
+            </button>
           )}
         </div>
 
@@ -849,7 +872,8 @@ const DraftLiveCardEditor = forwardRef(function DraftLiveCardEditor(
                   onChange({
                     ...item,
                     correctAnswer: e.target.value,
-                    answerKeyMissing: !e.target.value.trim()
+                    answerKeyMissing: !e.target.value.trim(),
+                    aiKeyGenerated: false
                   })
                 }
                 placeholder="Expected short answer..."

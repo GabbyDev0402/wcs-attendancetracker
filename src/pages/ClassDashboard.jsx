@@ -127,7 +127,8 @@ import {
   formatLessonPagesPillText,
   getVocabArchiveStudents,
   groupVocabSubmissionsByDate,
-  parseVocabSentenceItems
+  parseVocabSentenceItems,
+  truncateVocabPreviewText
 } from "../utils/vocabArchiveUtils";
 import {
   DEFAULT_MEDIA_GRACE_DAYS,
@@ -1665,7 +1666,7 @@ export default function ClassDashboard() {
     const sentenceItems = parseVocabSentenceItems(item?.sentences);
     if (sentenceItems.length === 0) {
       return (
-        <div className="bg-white dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-700/60 rounded-xl p-3 text-xs text-slate-500 dark:text-slate-400">
+        <div className="bg-white dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-700/60 rounded-xl p-3 text-xs text-slate-500 dark:text-slate-400 min-w-0 overflow-hidden">
           No sentences submitted.
         </div>
       );
@@ -1674,25 +1675,65 @@ export default function ClassDashboard() {
     const isExpanded = Boolean(item?.id && expandedVocabCardIds[item.id]);
     const visibleItems = isExpanded ? sentenceItems : sentenceItems.slice(0, maxVisible);
     const hiddenCount = Math.max(0, sentenceItems.length - maxVisible);
+    let hasTruncatedPreview = false;
 
     return (
-      <div className="bg-white dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-700/60 rounded-xl p-3 space-y-2">
-        <div className="space-y-1.5">
-          {visibleItems.map((entry, idx) => (
-            <div key={`${entry.word || "s"}-${idx}`} className="flex items-baseline gap-2 text-xs leading-relaxed">
-              {entry.word && (
-                <span className="shrink-0 px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-[11px] font-bold text-brand-700 dark:text-brand-300">
-                  {entry.word}
+      <div className="bg-white dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-700/60 rounded-xl p-3 space-y-2 min-w-0 overflow-hidden">
+        <div className="space-y-2">
+          {visibleItems.map((entry, idx) => {
+            const rawWord = String(entry.word || "").trim();
+            const rawText = String(entry.text || "").trim();
+            const isLongWord = rawWord.length > 28;
+            let displayWord = rawWord;
+            let displayText = rawText;
+
+            if (!isExpanded) {
+              const wordPreview = truncateVocabPreviewText(rawWord, 85);
+              const textPreview = truncateVocabPreviewText(rawText, 220);
+              displayWord = wordPreview.text;
+              displayText = textPreview.text;
+              if (wordPreview.truncated || textPreview.truncated) {
+                hasTruncatedPreview = true;
+              }
+            }
+
+            if (isLongWord) {
+              return (
+                <div
+                  key={`${rawWord || "s"}-${idx}`}
+                  className="flex flex-col gap-1.5 text-xs leading-relaxed min-w-0"
+                >
+                  {displayWord && (
+                    <span className="inline-block self-start max-w-full break-words whitespace-normal px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-[11px] font-bold text-brand-700 dark:text-brand-300">
+                      {displayWord}
+                    </span>
+                  )}
+                  <span className="text-slate-700 dark:text-slate-200 break-words min-w-0">
+                    {displayText || "—"}
+                  </span>
+                </div>
+              );
+            }
+
+            return (
+              <div
+                key={`${rawWord || "s"}-${idx}`}
+                className="flex items-baseline gap-2 text-xs leading-relaxed min-w-0"
+              >
+                {displayWord && (
+                  <span className="shrink-0 max-w-[45%] break-words px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-[11px] font-bold text-brand-700 dark:text-brand-300">
+                    {displayWord}
+                  </span>
+                )}
+                <span className="text-slate-700 dark:text-slate-200 break-words min-w-0 flex-1">
+                  {displayText || "—"}
                 </span>
-              )}
-              <span className="text-slate-700 dark:text-slate-200 break-words">
-                {entry.text || "—"}
-              </span>
-            </div>
-          ))}
+              </div>
+            );
+          })}
         </div>
 
-        {hiddenCount > 0 && item?.id && (
+        {(hiddenCount > 0 || hasTruncatedPreview || isExpanded) && item?.id && (
           <button
             type="button"
             onClick={() => toggleVocabCardExpanded(item.id)}
@@ -1703,11 +1744,16 @@ export default function ClassDashboard() {
                 <span>Show less</span>
                 <ChevronUp className="h-3.5 w-3.5" />
               </>
-            ) : (
+            ) : hiddenCount > 0 ? (
               <>
                 <span>
                   + {hiddenCount} more {hiddenCount === 1 ? "sentence" : "sentences"}
                 </span>
+                <ChevronDown className="h-3.5 w-3.5" />
+              </>
+            ) : (
+              <>
+                <span>Show full entry</span>
                 <ChevronDown className="h-3.5 w-3.5" />
               </>
             )}
@@ -1723,7 +1769,7 @@ export default function ClassDashboard() {
     return (
       <div
         key={item.id}
-        className="bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col gap-3"
+        className="bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col gap-3 min-w-0 overflow-hidden"
       >
         <div className="flex items-center justify-between gap-2">
           <span className="font-bold text-sm text-slate-800 dark:text-slate-100">
@@ -5541,7 +5587,7 @@ export default function ClassDashboard() {
                     return (
                       <div
                         key={item.id}
-                        className="bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col gap-3"
+                        className="bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col gap-3 min-w-0 overflow-hidden"
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-bold text-sm text-slate-800 dark:text-slate-100">
@@ -5780,7 +5826,7 @@ export default function ClassDashboard() {
                           {vocabList.map((word, wIdx) => (
                             <span
                               key={`${word}-${wIdx}`}
-                              className="group/pill inline-flex items-center gap-1 text-xs font-semibold bg-brand-50 dark:bg-brand-900/30 text-brand-700 dark:text-brand-300 px-2.5 py-0.5 rounded-lg border border-brand-200/70 dark:border-brand-800/80"
+                              className="group/pill inline-flex items-center gap-1 max-w-full break-words text-xs font-semibold bg-brand-50 dark:bg-brand-900/30 text-brand-700 dark:text-brand-300 px-2.5 py-0.5 rounded-lg border border-brand-200/70 dark:border-brand-800/80"
                             >
                               <span>{word}</span>
                               <button

@@ -25,7 +25,8 @@ import {
   X,
   PanelLeftClose,
   PanelLeftOpen,
-  Camera
+  Camera,
+  ArrowLeftRight
 } from "lucide-react";
 
 const BADGE_STYLE_MAP = {
@@ -308,6 +309,7 @@ export default function AppShell({ children }) {
   const getCurrentPageTitle = () => {
     const matched = navItems.find((item) => item.isActive);
     if (matched) return matched.name;
+    if (pathname.startsWith("/teacher/exam-converter")) return "Exam Converter";
     if (pathname.startsWith("/teacher/class/")) return "Classroom";
     return user?.role === "admin" ? "Admin Console" : "Dashboard";
   };
@@ -425,6 +427,67 @@ export default function AppShell({ children }) {
             </Link>
           );
         })}
+
+        {user?.role === "teacher" && (
+          <div className="mt-4 pt-4 border-t border-slate-200/80 dark:border-slate-800/80">
+            {!collapsedMode && (
+              <p className="px-3 mb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                Tools
+              </p>
+            )}
+            {collapsedMode ? (
+              <AdminTooltip label="Exam Converter" align="left" position="top" className="w-full">
+                <Link
+                  to="/teacher/exam-converter"
+                  aria-label="Exam Converter"
+                  className={`relative w-full group flex items-center justify-center px-2 py-2.5 rounded-xl text-xs font-semibold transition-all ${
+                    pathname.startsWith("/teacher/exam-converter")
+                      ? "bg-brand-100/75 dark:bg-brand-500/15 text-brand-700 dark:text-brand-300 shadow-2xs dark:shadow-none"
+                      : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100"
+                  }`}
+                >
+                  {pathname.startsWith("/teacher/exam-converter") && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-brand-600 dark:bg-brand-400"
+                    />
+                  )}
+                  <ArrowLeftRight
+                    className={`h-4 w-4 shrink-0 transition-colors ${
+                      pathname.startsWith("/teacher/exam-converter")
+                        ? "text-brand-700 dark:text-brand-400"
+                        : "text-slate-500 dark:text-slate-500 group-hover:text-brand-600 dark:group-hover:text-brand-400"
+                    }`}
+                  />
+                </Link>
+              </AdminTooltip>
+            ) : (
+              <Link
+                to="/teacher/exam-converter"
+                className={`relative w-full group flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-semibold transition-all overflow-hidden ${
+                  pathname.startsWith("/teacher/exam-converter")
+                    ? "bg-brand-100/75 dark:bg-brand-500/15 text-brand-700 dark:text-brand-300 shadow-2xs dark:shadow-none"
+                    : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100"
+                }`}
+              >
+                {pathname.startsWith("/teacher/exam-converter") && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-brand-600 dark:bg-brand-400"
+                  />
+                )}
+                <ArrowLeftRight
+                  className={`h-4 w-4 shrink-0 transition-colors ${
+                    pathname.startsWith("/teacher/exam-converter")
+                      ? "text-brand-700 dark:text-brand-400"
+                      : "text-slate-500 dark:text-slate-500 group-hover:text-brand-600 dark:group-hover:text-brand-400"
+                  }`}
+                />
+                <span className="truncate">Exam Converter</span>
+              </Link>
+            )}
+          </div>
+        )}
 
         {user?.role === "admin" && (
           <div className="mt-4 pt-4 border-t border-slate-200/80 dark:border-slate-800/80">

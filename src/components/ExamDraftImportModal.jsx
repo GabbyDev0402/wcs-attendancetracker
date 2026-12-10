@@ -12,14 +12,25 @@ import {
   PanelLeftClose,
   Plus,
   RotateCcw,
-  KeyRound
+  KeyRound,
+  Loader2,
+  CheckCheck,
+  Wand2
 } from "lucide-react";
 import { toast } from "../context/FeedbackContext";
 import {
   SAMPLE_EXAM_DRAFT_TEXT,
   parseExamDraftText
 } from "../utils/examDraftParser";
-import { extractDraftTextFromFile } from "../utils/docxDraftReader";
+import {
+  extractDraftTextFromFile,
+  fileNameToSuggestedTitle
+} from "../utils/docxDraftReader";
+import {
+  isExamAiAvailable,
+  parseExamWithAi,
+  autoKeyQuestionsWithAi
+} from "../utils/examAiService";
 import DraftLiveCardEditor from "./DraftLiveCardEditor";
 
 let blockSeq = 1;
@@ -93,12 +104,17 @@ export default function ExamDraftImportModal({
   const [showRawPane, setShowRawPane] = useState(true);
   const [activeCardId, setActiveCardId] = useState(null);
   const [noKeyCursor, setNoKeyCursor] = useState(0);
+  const [isAiBusy, setIsAiBusy] = useState(""); // "" | "parse" | "autokey"
+  const [autoKeyProgress, setAutoKeyProgress] = useState({ done: 0, total: 0 });
+  const [aiProviderNote, setAiProviderNote] = useState("");
+  const aiEnabled = isExamAiAvailable();
 
   const liveStats = useMemo(() => {
     const questions = workingDraft.questions || [];
     let questionCount = 0;
     let totalPoints = 0;
     let sectionCount = 0;
+    let aiKeyCount = 0;
     const unkeyedIds = [];
 
     questions.forEach((q) => {
@@ -111,15 +127,18 @@ export default function ExamDraftImportModal({
       questionCount += 1;
       totalPoints += Number(q.points) || 0;
 
-      if (
+      const isMissingKey =
         ((q.type === "multipleChoice" || q.type === "checkboxes") && q.answerKeyMissing) ||
-        (q.type === "identification" && !String(q.correctAnswer || "").trim())
-      ) {
+        (q.type === "identification" && !String(q.correctAnswer || "").trim());
+
+      if (isMissingKey) {
         unkeyedIds.push(q.id);
+      } else if (q.aiKeyGenerated) {
+        aiKeyCount += 1;
       }
     });
 
-    return { questionCount, totalPoints, sectionCount, unkeyedIds };
+    return { questionCount, totalPoints, sectionCount, aiKeyCount, unkeyedIds };
   }, [workingDraft.questions]);
 
   if (!isOpen) return null;
@@ -139,6 +158,7 @@ export default function ExamDraftImportModal({
     });
     setHasManualEdits(false);
     setRawTextDirty(false);
+    setAiProviderNote("");
     setActiveCardId(null);
     setNoKeyCursor(0);
     if (autoFocusEditor && parsed.questions.length > 0) {
@@ -148,8 +168,48 @@ export default function ExamDraftImportModal({
 
   const handleFileSelect = async (file) => {
     if (!file) return;
+    const fileName = String(file.name || "draft");
+    const lower = fileName.toLowerCase();
+    const mime = String(file.type || "").toLowerCase();
+    const isPdfOrImage =
+      lower.endsWith(".pdf") ||
+      mime === "application/pdf" ||
+      mime.startsWith("image/") ||
+      /\.(?:jpe?g|png|webp)$/i.test(lower);
+
     setIsReadingFile(true);
     try {
+      if (isPdfOrImage) {
+        if (!aiEnabled) {
+          toast.error("AI endpoint is not configured for PDF / worksheet photo scanning.");
+          return;
+        }
+        setIsAiBusy("parse");
+        const suggested = fileNameToSuggestedTitle(fileName);
+        const aiRes = await parseExamWithAi({
+          file,
+          fallbackTitle: suggested || defaultTitle || "",
+          autoSolveKeys: true
+        });
+        setDraftText("");
+        setSourceFileName(fileName);
+        setSuggestedFileTitle(suggested);
+        setWorkingDraft({
+          title: aiRes.title,
+          description: aiRes.description,
+          questions: aiRes.questions,
+          warnings: [],
+          answerKeyAppliedCount: 0
+        });
+        setHasManualEdits(true);
+        setRawTextDirty(false);
+        setActiveCardId(null);
+        setShowRawPane(false);
+        setAiProviderNote(`${aiRes.provider} (${aiRes.model})`);
+        toast.success(`Digitized ${aiRes.questions.length} blocks from ${fileName}!`);
+        return;
+      }
+
       const res = await extractDraftTextFromFile(file);
       const nextFallback = res.suggestedTitle || defaultTitle || "";
       setDraftText(res.text);
@@ -161,7 +221,132 @@ export default function ExamDraftImportModal({
       toast.error(err?.message || "Could not read draft file.");
     } finally {
       setIsReadingFile(false);
+      setIsAiBusy("");
     }
+  };
+
+  const handleAiCleanDraft = async () => {
+    if (!draftText.trim() || isAiBusy) return;
+    setIsAiBusy("parse");
+    try {
+      const aiRes = await parseExamWithAi({
+        draftText,
+        fallbackTitle: suggestedFileTitle || defaultTitle || "",
+        autoSolveKeys: false
+      });
+      setWorkingDraft({
+        title: aiRes.title,
+        description: aiRes.description,
+        questions: aiRes.questions,
+        warnings: [],
+        answerKeyAppliedCount: 0
+      });
+      setHasManualEdits(true);
+      setRawTextDirty(false);
+      setActiveCardId(null);
+      setShowRawPane(false);
+      setAiProviderNote(`${aiRes.provider} (${aiRes.model})`);
+      toast.success(`AI structured ${aiRes.questions.length} blocks cleanly!`);
+    } catch (err) {
+      toast.error(err?.message || "AI draft cleanup failed.");
+    } finally {
+      setIsAiBusy("");
+    }
+  };
+
+  const handleAiAutoKey = async () => {
+    if (liveStats.unkeyedIds.length === 0 || isAiBusy) return;
+    setIsAiBusy("autokey");
+    setAutoKeyProgress({ done: 0, total: liveStats.unkeyedIds.length });
+    try {
+      const { answersById, provider, model, partialError } = await autoKeyQuestionsWithAi({
+        title: resolvedTitle,
+        questions: workingDraft.questions,
+        onProgress: (prog) => setAutoKeyProgress(prog)
+      });
+
+      let solvedCount = 0;
+      const updatedQuestions = workingDraft.questions.map((q) => {
+        const ans = answersById.get(String(q.id));
+        if (!ans) return q;
+
+        if (q.type === "multipleChoice" || q.type === "checkboxes") {
+          const optsLen = Array.isArray(q.options) ? q.options.length : 0;
+          const validIndices = Array.from(
+            new Set(
+              (Array.isArray(ans.correctOptionIndices) ? ans.correctOptionIndices : [])
+                .map((n) => parseInt(n, 10))
+                .filter((n) => !Number.isNaN(n) && n >= 0 && n < optsLen)
+            )
+          ).sort((a, b) => a - b);
+
+          if (validIndices.length === 0) return q;
+          solvedCount += 1;
+          const useMulti = q.type === "checkboxes" || validIndices.length > 1;
+          return {
+            ...q,
+            type: useMulti ? "checkboxes" : "multipleChoice",
+            correctOptionIndex: validIndices[0],
+            correctOptionIndices: validIndices,
+            answerKeyMissing: false,
+            aiKeyGenerated: true,
+            rationale: String(ans.rationale || q.rationale || "").trim()
+          };
+        }
+
+        if (q.type === "identification") {
+          const answerText = String(ans.correctAnswer || "").trim();
+          if (!answerText) return q;
+          solvedCount += 1;
+          return {
+            ...q,
+            correctAnswer: answerText,
+            answerKeyMissing: false,
+            aiKeyGenerated: true,
+            rationale: String(ans.rationale || q.rationale || "").trim()
+          };
+        }
+
+        return q;
+      });
+
+      setWorkingDraft((prev) => ({
+        ...prev,
+        questions: updatedQuestions
+      }));
+
+      setHasManualEdits(true);
+      if (provider && model) {
+        setAiProviderNote(`${provider} (${model})`);
+      }
+      if (partialError) {
+        toast.warning(
+          `AI filled ${solvedCount} keys before stopping: ${partialError}`
+        );
+      } else {
+        toast.success(
+          solvedCount > 0
+            ? `AI filled ${solvedCount} answer ${solvedCount === 1 ? "key" : "keys"} — review purple AI Key badges!`
+            : "No unkeyed answers returned by AI."
+        );
+      }
+    } catch (err) {
+      toast.error(err?.message || "AI auto-key failed.");
+    } finally {
+      setIsAiBusy("");
+      setAutoKeyProgress({ done: 0, total: 0 });
+    }
+  };
+
+  const handleConfirmAllAiKeys = () => {
+    setWorkingDraft((prev) => ({
+      ...prev,
+      questions: prev.questions.map((q) =>
+        q?.aiKeyGenerated ? { ...q, aiKeyGenerated: false } : q
+      )
+    }));
+    setHasManualEdits(true);
+    toast.success("All AI keys confirmed!");
   };
 
   const handleRawTextChange = (nextText) => {
@@ -182,6 +367,7 @@ export default function ExamDraftImportModal({
     setWorkingDraft(EMPTY_WORKING_DRAFT);
     setHasManualEdits(false);
     setRawTextDirty(false);
+    setAiProviderNote("");
     setActiveCardId(null);
     setShowRawPane(true);
   };
@@ -320,7 +506,7 @@ export default function ExamDraftImportModal({
         <input
           ref={fileInputRef}
           type="file"
-          accept=".docx,.txt,.md,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain"
+          accept=".docx,.pdf,.txt,.md,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/pdf,image/jpeg,image/png,image/webp,text/plain"
           onChange={(e) => {
             if (e.target.files?.[0]) handleFileSelect(e.target.files[0]);
             e.target.value = "";
@@ -340,8 +526,8 @@ export default function ExamDraftImportModal({
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                 {sourceFileName
-                  ? `Editing ${sourceFileName} · Click any option to set Answer Keys or click a card to edit`
-                  : "Upload a .docx / .txt file or paste an organized draft, then click cards to fine-tune before exporting."}
+                  ? `Editing ${sourceFileName}${aiProviderNote ? ` · AI: ${aiProviderNote}` : " · Click any option to set Answer Keys or click a card to edit"}`
+                  : "Upload .docx, PDF, worksheet photo, or paste text — then fine-tune cards or AI Auto-Key before exporting."}
               </p>
             </div>
           </div>
@@ -350,12 +536,16 @@ export default function ExamDraftImportModal({
             {!showRawPane && (
               <button
                 type="button"
-                disabled={isReadingFile}
+                disabled={isReadingFile || Boolean(isAiBusy)}
                 onClick={() => fileInputRef.current?.click()}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer disabled:opacity-50"
               >
-                <UploadCloud className="h-3.5 w-3.5 text-brand-600 dark:text-brand-400" />
-                <span className="hidden sm:inline">Upload .docx</span>
+                {isAiBusy === "parse" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-purple-600" />
+                ) : (
+                  <UploadCloud className="h-3.5 w-3.5 text-brand-600 dark:text-brand-400" />
+                )}
+                <span className="hidden sm:inline">Upload File</span>
               </button>
             )}
 
@@ -418,27 +608,47 @@ export default function ExamDraftImportModal({
               >
                 <div className="min-w-0">
                   <div className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
-                    {isReadingFile
+                    {isAiBusy === "parse"
+                      ? "AI is reading & structuring exam..."
+                      : isReadingFile
                       ? "Extracting text..."
                       : sourceFileName
                       ? `Loaded: ${sourceFileName}`
-                      : "Drop .docx or .txt file here"}
+                      : "Drop .docx, .pdf, photo, or .txt here"}
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Or paste your numbered draft below
+                    {aiEnabled
+                      ? "Supports Word, PDF, worksheet photos, or paste below"
+                      : "Or paste your numbered draft below"}
                   </div>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
-                    disabled={isReadingFile}
+                    disabled={isReadingFile || Boolean(isAiBusy)}
                     onClick={() => fileInputRef.current?.click()}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
                   >
                     <UploadCloud className="h-3.5 w-3.5" />
                     <span>Upload</span>
                   </button>
+                  {aiEnabled && draftText.trim().length > 0 && (
+                    <button
+                      type="button"
+                      disabled={Boolean(isAiBusy)}
+                      onClick={handleAiCleanDraft}
+                      title="Use AI to fix messy formatting, tables, or inline choices"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-purple-200 dark:border-purple-800 bg-purple-50 dark:bg-purple-950/40 hover:bg-purple-100 dark:hover:bg-purple-900/60 text-purple-700 dark:text-purple-200 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      {isAiBusy === "parse" ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Wand2 className="h-3.5 w-3.5" />
+                      )}
+                      <span>{isAiBusy === "parse" ? "Cleaning..." : "AI Clean"}</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={handleLoadSample}
@@ -539,6 +749,56 @@ export default function ExamDraftImportModal({
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5 ml-auto">
+                {aiEnabled && draftText.trim().length > 0 && !showRawPane && (
+                  <button
+                    type="button"
+                    disabled={Boolean(isAiBusy)}
+                    onClick={handleAiCleanDraft}
+                    title="Re-structure raw draft with AI"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-purple-50 dark:bg-purple-950/40 hover:bg-purple-100 dark:hover:bg-purple-900/60 border border-purple-200 dark:border-purple-800 text-purple-700 dark:text-purple-300 text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {isAiBusy === "parse" ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Wand2 className="h-3 w-3" />
+                    )}
+                    <span>{isAiBusy === "parse" ? "Cleaning..." : "AI Clean"}</span>
+                  </button>
+                )}
+
+                {aiEnabled && liveStats.unkeyedIds.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={Boolean(isAiBusy)}
+                    onClick={handleAiAutoKey}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-[11px] font-bold shadow-2xs transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {isAiBusy === "autokey" ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3 w-3" />
+                    )}
+                    <span>
+                      {isAiBusy === "autokey"
+                        ? autoKeyProgress.total > 0
+                          ? `Solving ${autoKeyProgress.done}/${autoKeyProgress.total}...`
+                          : "Solving Keys..."
+                        : `AI Auto-Key (${liveStats.unkeyedIds.length})`}
+                    </span>
+                  </button>
+                )}
+
+                {liveStats.aiKeyCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleConfirmAllAiKeys}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold transition-colors cursor-pointer"
+                  >
+                    <CheckCheck className="h-3 w-3" />
+                    <span>Confirm AI Keys ({liveStats.aiKeyCount})</span>
+                  </button>
+                )}
+
                 {liveStats.unkeyedIds.length > 0 && (
                   <button
                     type="button"
@@ -760,9 +1020,11 @@ export default function ExamDraftImportModal({
             </div>
           ) : (
             <span className="text-xs text-slate-400 dark:text-slate-500">
-              {hasManualEdits
-                ? "Live edits active · 100% browser-based (zero AI / zero storage uploads)"
-                : "100% browser-based parser (no external AI calls)"}
+              {aiProviderNote
+                ? `AI-assisted (${aiProviderNote}) · Zero storage uploads`
+                : hasManualEdits
+                  ? "Live edits active · 100% browser-based (zero AI / zero storage uploads)"
+                  : "100% browser-based parser (no external AI calls)"}
             </span>
           )}
 

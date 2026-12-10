@@ -6,7 +6,7 @@
 export default {
   name: "wsi-media-worker",
   main: "src/index.js",
-  compatibilityDate: "2026-11-27",
+  compatibilityDate: "2026-12-09",
   vars: {
     FIREBASE_PROJECT_ID: "wcs-attendance-tracker"
   },
@@ -16,6 +16,9 @@ export default {
       bucketName: "washingtonschool"
     }
   ],
+  ai: {
+    binding: "AI"
+  },
   triggers: {
     // Runs every day at 18:00 UTC = 2:00 AM Manila time
     crons: ["0 18 * * *"]

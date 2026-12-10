@@ -11,6 +11,7 @@ import AdminDashboard from './pages/AdminDashboard';
 import TeacherRoster from './pages/TeacherRoster';
 import WeeklyLessonReport from './pages/WeeklyLessonReport';
 import TeacherLessonPlansHub from './pages/TeacherLessonPlansHub';
+import ExamConverter from './pages/ExamConverter';
 import StudentDashboard from './pages/StudentDashboard';
 import StudentClassDashboard from './pages/StudentClassDashboard';
 import StudentVocabHistory from './pages/StudentVocabHistory';
@@ -160,6 +161,9 @@ export default function App() {
               
               {/* Monthly reports */}
               <Route path="reports" element={<MonthlyReports />} />
+
+              {/* Bidirectional Exam Converter Tool */}
+              <Route path="exam-converter" element={<ExamConverter />} />
             </Route>
 
             {/* Wildcard Fallback */}

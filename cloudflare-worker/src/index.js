@@ -555,6 +555,634 @@ async function computeR2StorageSummary(bucket, todayYmd = getTodayManilaYmd()) {
 }
 
 // ----------------------------------------------------------------------------
+// 4B. ZERO-BILLING AI HELPERS (GEMINI FREE TIER -> WORKERS AI FALLBACK)
+// ----------------------------------------------------------------------------
+const MAX_AI_TEXT_CHARS = 60000;
+const MAX_AI_BASE64_CHARS = 9 * 1024 * 1024; // ~6.7 MB binary file
+const ALLOWED_AI_FILE_MIMES = new Set([
+  "application/pdf",
+  "image/jpeg",
+  "image/png",
+  "image/webp"
+]);
+
+const EXAM_PARSE_SCHEMA = {
+  type: "object",
+  properties: {
+    title: { type: "string", description: "Exam or quiz title without 'Title:' prefix." },
+    description: { type: "string", description: "General exam directions or subtitle, if any." },
+    blocks: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          type: {
+            type: "string",
+            enum: ["section", "info", "multipleChoice", "checkboxes", "identification", "essay"]
+          },
+          title: { type: "string" },
+          description: { type: "string" },
+          content: { type: "string" },
+          prompt: { type: "string" },
+          points: { type: "number" },
+          required: { type: "boolean" },
+          options: { type: "array", items: { type: "string" } },
+          correctOptionIndices: { type: "array", items: { type: "integer" } },
+          correctAnswer: { type: "string" },
+          rationale: { type: "string" },
+          rubric: { type: "string" },
+          keySource: {
+            type: "string",
+            enum: ["explicit", "ai", "none"]
+          }
+        },
+        required: ["type"]
+      }
+    }
+  },
+  required: ["title", "blocks"]
+};
+
+const AUTO_KEY_SCHEMA = {
+  type: "object",
+  properties: {
+    answers: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+          correctOptionIndices: { type: "array", items: { type: "integer" } },
+          correctAnswer: { type: "string" },
+          rationale: { type: "string" },
+          rubric: { type: "string" }
+        },
+        required: ["id"]
+      }
+    }
+  },
+  required: ["answers"]
+};
+
+function parseJsonSafely(rawText = "") {
+  const cleaned = String(rawText || "")
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+  if (!cleaned) {
+    throw new Error("AI model returned an empty response.");
+  }
+  return JSON.parse(cleaned);
+}
+
+function extractGeminiInteractionText(payload) {
+  const steps = Array.isArray(payload?.steps) ? payload.steps : [];
+  const trailingModelTexts = [];
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    const step = steps[i];
+    if (step?.type === "model_output" && Array.isArray(step?.content)) {
+      const textParts = step.content
+        .filter((c) => c?.type === "text" && typeof c.text === "string")
+        .map((c) => c.text);
+      if (textParts.length > 0) {
+        trailingModelTexts.unshift(textParts.join(""));
+        continue;
+      }
+    }
+    if (trailingModelTexts.length > 0) break;
+  }
+  if (trailingModelTexts.length > 0) {
+    return trailingModelTexts.join("\n");
+  }
+
+  const outputs = Array.isArray(payload?.outputs) ? payload.outputs : [];
+  for (let i = outputs.length - 1; i >= 0; i -= 1) {
+    if (typeof outputs[i]?.text === "string") return outputs[i].text;
+  }
+
+  const candParts = payload?.candidates?.[0]?.content?.parts;
+  if (Array.isArray(candParts)) {
+    const joined = candParts
+      .filter((p) => typeof p?.text === "string")
+      .map((p) => p.text)
+      .join("\n");
+    if (joined) return joined;
+  }
+
+  return "";
+}
+
+async function fetchWithTimeout(url, init, timeoutMs = 30000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      ...init,
+      signal: controller.signal
+    });
+  } catch (err) {
+    if (err?.name === "AbortError") {
+      const timeoutErr = new Error(`Timed out after ${Math.round(timeoutMs / 1000)}s`);
+      timeoutErr.status = 504;
+      throw timeoutErr;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function callGeminiStructured({
+  apiKey,
+  model,
+  systemPrompt,
+  inputParts,
+  schema,
+  thinkingLevel = "low",
+  timeoutMs = 30000
+}) {
+  const body = {
+    model,
+    input: inputParts,
+    store: false,
+    generation_config: {
+      thinking_level: thinkingLevel,
+      max_output_tokens: 16384
+    },
+    response_format: {
+      type: "text",
+      mime_type: "application/json",
+      schema
+    }
+  };
+  if (systemPrompt) {
+    body.system_instruction = systemPrompt;
+  }
+
+  const res = await fetchWithTimeout(
+    "https://generativelanguage.googleapis.com/v1/interactions",
+    {
+      method: "POST",
+      headers: {
+        "x-goog-api-key": apiKey,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify(body)
+    },
+    timeoutMs
+  );
+
+  const payload = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const msg =
+      payload?.error?.message ||
+      payload?.message ||
+      `Gemini request failed (${res.status})`;
+    const err = new Error(msg);
+    err.status = res.status;
+    throw err;
+  }
+
+  const rawText = extractGeminiInteractionText(payload);
+  return parseJsonSafely(rawText);
+}
+
+async function runWithTimeout(promise, timeoutMs, label) {
+  let timer;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          const timeoutErr = new Error(`${label} timed out after ${Math.round(timeoutMs / 1000)}s`);
+          timeoutErr.status = 504;
+          reject(timeoutErr);
+        }, timeoutMs);
+      })
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function callWorkersAiStructured({
+  aiBinding,
+  systemPrompt,
+  userText,
+  schema,
+  timeoutMs = 25000,
+  attempts = []
+}) {
+  const models = [
+    "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+    "@cf/meta/llama-3.1-8b-instruct-fast"
+  ];
+  let lastError = null;
+
+  for (const model of models) {
+    try {
+      const result = await runWithTimeout(
+        aiBinding.run(model, {
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: userText }
+          ],
+          max_tokens: 8192,
+          response_format: {
+            type: "json_schema",
+            json_schema: schema
+          }
+        }),
+        timeoutMs,
+        model
+      );
+
+      const raw = result?.response ?? result;
+      const data = typeof raw === "string" ? parseJsonSafely(raw) : raw;
+      if (data && typeof data === "object") {
+        return { data, provider: "cloudflare-workers-ai", model };
+      }
+      throw new Error("Empty or non-object Workers AI response");
+    } catch (err) {
+      lastError = err;
+      attempts.push(`${model}: ${err?.status || "err"} ${err?.message || "failed"}`);
+    }
+  }
+
+  throw lastError || new Error("Workers AI request failed.");
+}
+
+async function runZeroBillingAiChain({
+  env,
+  mode = "parse",
+  systemPrompt,
+  userText,
+  filePart,
+  schema
+}) {
+  const geminiKey = String(env?.GEMINI_API_KEY || "").trim();
+  const attempts = [];
+  let lastErr = null;
+  const geminiTimeoutMs = mode === "autokey" ? 22000 : 30000;
+
+  if (geminiKey) {
+    const geminiPlan = [
+      { model: "gemini-4-hydrogen", thinkingLevel: "low" },
+      { model: "gemini-3.8-flash", thinkingLevel: "low" },
+      {
+        model: "gemini-3.5-flash-lite",
+        thinkingLevel: mode === "autokey" ? "low" : "minimal"
+      }
+    ];
+    const inputParts = [
+      { type: "text", text: userText || "Process the attached exam." },
+      ...(filePart ? [filePart] : [])
+    ];
+
+    for (const step of geminiPlan) {
+      try {
+        const data = await callGeminiStructured({
+          apiKey: geminiKey,
+          model: step.model,
+          systemPrompt,
+          inputParts,
+          schema,
+          thinkingLevel: step.thinkingLevel,
+          timeoutMs: geminiTimeoutMs
+        });
+        return { data, provider: "gemini-free-tier", model: step.model };
+      } catch (err) {
+        lastErr = err;
+        attempts.push(
+          `${step.model}: ${err?.status || "err"} ${String(err?.message || "failed").slice(0, 140)}`
+        );
+        console.warn(
+          JSON.stringify({
+            event: "ai_gemini_fallback",
+            model: step.model,
+            thinkingLevel: step.thinkingLevel,
+            status: err?.status || 500,
+            message: err?.message || "failed"
+          })
+        );
+      }
+    }
+  } else {
+    attempts.push("gemini: GEMINI_API_KEY secret missing");
+  }
+
+  if (!filePart && env?.AI) {
+    try {
+      return await callWorkersAiStructured({
+        aiBinding: env.AI,
+        systemPrompt,
+        userText,
+        schema,
+        timeoutMs: 25000,
+        attempts
+      });
+    } catch (workersErr) {
+      const summary = attempts.join(" | ");
+      const err = new Error(`All AI providers failed (${summary})`);
+      err.status = lastErr?.status || workersErr?.status || 503;
+      throw err;
+    }
+  }
+
+  if (filePart) {
+    const msg = geminiKey
+      ? `PDF/photo AI scan failed (${attempts.join(" | ")})`
+      : "PDF & worksheet photo scanning requires GEMINI_API_KEY configured as a secret on wsi-media-worker.";
+    const err = new Error(msg);
+    err.status = lastErr?.status === 429 ? 429 : lastErr?.status === 504 ? 504 : 503;
+    throw err;
+  }
+
+  const err = new Error(
+    attempts.length > 0
+      ? `AI unavailable (${attempts.join(" | ")})`
+      : "No AI provider configured on wsi-media-worker. Set GEMINI_API_KEY or enable the Workers AI binding."
+  );
+  err.status = lastErr?.status === 429 ? 429 : lastErr?.status === 504 ? 504 : 503;
+  throw err;
+}
+
+// ----------------------------------------------------------------------------
+// 4B. PUBLIC GOOGLE FORMS HTML PARSER (FOR VIEWFORM / FORMS.GLE CONVERSION)
+// ----------------------------------------------------------------------------
+function extractGoogleFormEditId(rawUrl = "") {
+  try {
+    const u = new URL(String(rawUrl || "").trim());
+    const match = u.pathname.match(/^\/forms\/d\/([a-zA-Z0-9_-]{10,})(?:\/|$)/i);
+    if (match && match[1] && match[1] !== "e") {
+      return match[1];
+    }
+  } catch {
+    // ignore invalid URL
+  }
+  return null;
+}
+
+function extractJsArrayLiteralAfter(html = "", marker = "var FB_PUBLIC_LOAD_DATA_") {
+  const source = String(html || "");
+  const markerIdx = source.indexOf(marker);
+  if (markerIdx === -1) return null;
+
+  const eqIdx = source.indexOf("=", markerIdx);
+  if (eqIdx === -1) return null;
+
+  const startBracket = source.indexOf("[", eqIdx);
+  if (startBracket === -1) return null;
+
+  let depth = 0;
+  let inString = false;
+  let escape = false;
+
+  for (let i = startBracket; i < source.length; i += 1) {
+    const ch = source[i];
+    if (inString) {
+      if (escape) {
+        escape = false;
+      } else if (ch === "\\") {
+        escape = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === "[") {
+      depth += 1;
+    } else if (ch === "]") {
+      depth -= 1;
+      if (depth === 0) {
+        return source.slice(startBracket, i + 1);
+      }
+    }
+  }
+
+  return null;
+}
+
+function stripLeadingQuestionNumber(text = "") {
+  return String(text || "")
+    .replace(/^(?:(?:Question|Problem|Item|Exercise|Q)\s*)?\d+\s*[.):\-–—]\s+/i, "")
+    .trim();
+}
+
+function parseFormChoiceList(rawChoices = []) {
+  if (!Array.isArray(rawChoices)) return [];
+  const opts = [];
+  rawChoices.forEach((choice) => {
+    if (!Array.isArray(choice)) return;
+    const label = String(choice[0] ?? "").trim();
+    const isOther = choice[4] === 1;
+    if (label) {
+      opts.push(label);
+    } else if (isOther) {
+      opts.push("Other");
+    }
+  });
+  return opts;
+}
+
+function parsePublicGoogleFormPayload(rawData) {
+  const formBody = Array.isArray(rawData?.[1]) ? rawData[1] : [];
+  const title = String(formBody?.[8] || rawData?.[3] || "Imported Google Form").trim();
+  const description = String(formBody?.[0] || "").trim();
+  const entries = Array.isArray(formBody?.[1]) ? formBody[1] : [];
+
+  const questions = [];
+  const warnings = [];
+  let hasMediaNote = false;
+
+  entries.forEach((entry) => {
+    if (!Array.isArray(entry)) return;
+    const typeCode = Number(entry[3]);
+    const rawTitle = String(entry[1] || "").trim();
+    const helpText = String(entry[2] || "").trim();
+    const fieldSpecs = Array.isArray(entry[4]) ? entry[4] : [];
+
+    if (typeCode === 8) {
+      questions.push({
+        type: "section",
+        title: rawTitle || "Section",
+        description: helpText,
+        points: 0,
+        required: false,
+        answerKeyMissing: false
+      });
+      return;
+    }
+
+    if (typeCode === 6) {
+      questions.push({
+        type: "info",
+        title: rawTitle || "Instructions / Passage",
+        content: helpText,
+        points: 0,
+        required: false,
+        answerKeyMissing: false
+      });
+      return;
+    }
+
+    if (typeCode === 11 || typeCode === 12) {
+      hasMediaNote = true;
+      const kindLabel = typeCode === 11 ? "Form Image" : "Form Video";
+      questions.push({
+        type: "info",
+        title: rawTitle ? `[${kindLabel}: ${rawTitle}]` : `[${kindLabel}]`,
+        content:
+          helpText ||
+          "Embedded Google Forms media cannot be extracted from public viewform links. Use Direct Drive Script to preserve form images inside Google Docs.",
+        points: 0,
+        required: false,
+        answerKeyMissing: false
+      });
+      return;
+    }
+
+    if (typeCode === 7) {
+      questions.push({
+        type: "section",
+        title: rawTitle || "Matching / Grid Question",
+        description: helpText,
+        points: 0,
+        required: false,
+        answerKeyMissing: false
+      });
+      fieldSpecs.forEach((rowSpec) => {
+        if (!Array.isArray(rowSpec)) return;
+        const rowLabelRaw = Array.isArray(rowSpec[3]) ? rowSpec[3][0] : rowSpec[3];
+        const rowLabel = String(rowLabelRaw || "").trim() || "Grid Row";
+        const cols = parseFormChoiceList(rowSpec[1]);
+        const isCheckboxGrid = Array.isArray(rowSpec[11]) && rowSpec[11][0] === 1;
+        questions.push({
+          type: isCheckboxGrid ? "checkboxes" : "multipleChoice",
+          prompt: rowLabel,
+          options: cols.length > 0 ? cols : ["Column 1", "Column 2"],
+          points: 1,
+          required: rowSpec[2] === 1,
+          answerKeyMissing: true
+        });
+      });
+      return;
+    }
+
+    const firstSpec = Array.isArray(fieldSpecs[0]) ? fieldSpecs[0] : [];
+    const required = firstSpec[2] === 1;
+    const basePrompt = stripLeadingQuestionNumber(rawTitle) || rawTitle || "Untitled Question";
+    const fullPrompt = helpText ? `${basePrompt}\n${helpText}` : basePrompt;
+
+    if (typeCode === 0) {
+      questions.push({
+        type: "identification",
+        prompt: fullPrompt,
+        points: 1,
+        required,
+        correctAnswer: "",
+        answerKeyMissing: true
+      });
+      return;
+    }
+
+    if (typeCode === 1) {
+      questions.push({
+        type: "essay",
+        prompt: fullPrompt,
+        points: 5,
+        required,
+        answerKeyMissing: false
+      });
+      return;
+    }
+
+    if (typeCode === 2 || typeCode === 3) {
+      const options = parseFormChoiceList(firstSpec[1]);
+      questions.push({
+        type: "multipleChoice",
+        prompt: fullPrompt,
+        options: options.length > 0 ? options : ["Option 1", "Option 2"],
+        points: 1,
+        required,
+        answerKeyMissing: true
+      });
+      return;
+    }
+
+    if (typeCode === 4) {
+      const options = parseFormChoiceList(firstSpec[1]);
+      questions.push({
+        type: "checkboxes",
+        prompt: fullPrompt,
+        options: options.length > 0 ? options : ["Option 1", "Option 2"],
+        points: 1,
+        required,
+        answerKeyMissing: true
+      });
+      return;
+    }
+
+    if (typeCode === 5) {
+      const options = parseFormChoiceList(firstSpec[1]);
+      const lowHigh = Array.isArray(firstSpec[3]) ? firstSpec[3] : [];
+      const lowLabel = String(lowHigh[0] || "").trim();
+      const highLabel = String(lowHigh[1] || "").trim();
+      const scaleNote =
+        lowLabel || highLabel
+          ? `\n(Scale: ${options[0] || "1"} = ${lowLabel || "Low"} to ${
+              options[options.length - 1] || "5"
+            } = ${highLabel || "High"})`
+          : "";
+      questions.push({
+        type: "multipleChoice",
+        prompt: `${fullPrompt}${scaleNote}`,
+        options: options.length > 0 ? options : ["1", "2", "3", "4", "5"],
+        points: 1,
+        required,
+        answerKeyMissing: true
+      });
+      return;
+    }
+
+    if (typeCode === 9 || typeCode === 10 || typeCode === 13) {
+      const suffix =
+        typeCode === 9 ? "[Date]" : typeCode === 10 ? "[Time]" : "[File Upload]";
+      questions.push({
+        type: "identification",
+        prompt: `${fullPrompt} ${suffix}`.trim(),
+        points: 1,
+        required,
+        correctAnswer: "",
+        answerKeyMissing: true
+      });
+      return;
+    }
+
+    questions.push({
+      type: "identification",
+      prompt: fullPrompt,
+      points: 1,
+      required,
+      correctAnswer: "",
+      answerKeyMissing: true
+    });
+  });
+
+  if (hasMediaNote) {
+    warnings.push(
+      "Embedded Form images/videos are noted as placeholders because public Google Form pages do not expose Quiz images cleanly. Use Direct Drive Script to preserve images."
+    );
+  }
+
+  return { title, description, questions, warnings };
+}
+
+// ----------------------------------------------------------------------------
 // 5. CLOUDFLARE WORKER ENTRYPOINTS: `fetch` (HTTP) + `scheduled` (CRON)
 // ----------------------------------------------------------------------------
 export default {
@@ -878,13 +1506,338 @@ export default {
         return jsonResponse(result, 200, corsHeaders);
       }
 
+      // --- ROUTE 6: AI Parse / Digitize Messy Exam Draft, PDF, or Photo (POST /api/ai/parse-exam) ---
+      if (request.method === "POST" && pathname === "/api/ai/parse-exam") {
+        const user = await verifyFirebaseToken(
+          request.headers.get("Authorization") || "",
+          env.FIREBASE_PROJECT_ID || "wcs-attendance-tracker"
+        );
+        const body = await request.json().catch(() => ({}));
+        const draftText = String(body?.draftText || "").slice(0, MAX_AI_TEXT_CHARS).trim();
+        const fallbackTitle = String(body?.fallbackTitle || "").slice(0, 140).trim();
+        const autoSolveKeys = body?.autoSolveKeys !== false;
+        const fileBase64 = String(body?.fileBase64 || "").trim();
+        const fileMimeType = String(body?.fileMimeType || "").trim().toLowerCase();
+
+        if (!draftText && !fileBase64) {
+          return jsonResponse(
+            { error: "Provide draft text or a PDF/image file to parse." },
+            400,
+            corsHeaders
+          );
+        }
+
+        let filePart = null;
+        if (fileBase64) {
+          if (!ALLOWED_AI_FILE_MIMES.has(fileMimeType)) {
+            return jsonResponse(
+              { error: "Unsupported file type for AI scan. Use PDF, JPEG, PNG, or WebP." },
+              400,
+              corsHeaders
+            );
+          }
+          if (fileBase64.length > MAX_AI_BASE64_CHARS) {
+            return jsonResponse(
+              { error: "File is too large for AI scanning (max ~6 MB)." },
+              413,
+              corsHeaders
+            );
+          }
+          filePart = {
+            type: fileMimeType === "application/pdf" ? "document" : "image",
+            data: fileBase64,
+            mime_type: fileMimeType
+          };
+        }
+
+        const systemPrompt = [
+          "You convert teacher exams, quizzes, PDFs, or worksheet photos into structured quiz JSON blocks.",
+          "Return ONLY valid JSON conforming strictly to the schema.",
+          "Rules:",
+          "- Preserve EVERY question and intended PART/Section heading in exact order. Omit student Name/Date/Score header blanks.",
+          "- Strip numbered prefixes ('1.', 'Q2:', 'Problem 36:') from question prompts and strip option letters ('A)', 'B.') from options strings.",
+          "- Keep multi-part written challenges (like 'Problem 36' with bulleted Part A / Part B / Part C sub-prompts) as ONE single 'essay' block with all bullet lines and inline math blanks (e.g. '1 / ___ = ___') preserved inside prompt.",
+          "- Strip long standalone paper-exam underscore blank lines ('_______') from prompts.",
+          "- If a section header specifies total points shared across items (e.g. 'Essay (5 Points)' for 2 questions), distribute points realistically instead of giving every item 5 pts unless each item says (5 Points).",
+          "- Remove any bottom ANSWER KEY section from the blocks array, and instead map its answers back onto the matching question blocks with keySource: 'explicit'.",
+          "- For choices marked by '*', bold, or inline Answer, set 0-based correctOptionIndices and keySource: 'explicit'.",
+          autoSolveKeys
+            ? "- If a Multiple Choice, Checkboxes, or Short Answer item has NO answer key in the source, solve it accurately, fill correctOptionIndices or correctAnswer, add a brief 1-sentence rationale, and set keySource: 'ai'. For Essays without a rubric, optionally draft a concise grading rubric."
+            : "- If an item has NO answer key in the source, leave correctOptionIndices as [] and correctAnswer as '' and set keySource: 'none'. Do NOT invent answers."
+        ].join("\n");
+
+        const userText = [
+          fallbackTitle ? `Suggested Filename Title: ${fallbackTitle}` : "",
+          draftText ? `EXAM DRAFT TEXT:\n${draftText}` : "Extract the complete exam from the attached document/image."
+        ]
+          .filter(Boolean)
+          .join("\n\n");
+
+        const result = await runZeroBillingAiChain({
+          env,
+          mode: "parse",
+          systemPrompt,
+          userText,
+          filePart,
+          schema: EXAM_PARSE_SCHEMA
+        });
+
+        const blocks = Array.isArray(result?.data?.blocks) ? result.data.blocks : [];
+        console.log(
+          JSON.stringify({
+            event: "ai_parse_exam",
+            by: user.uid,
+            provider: result.provider,
+            model: result.model,
+            hasFile: Boolean(filePart),
+            blockCount: blocks.length
+          })
+        );
+
+        return jsonResponse(
+          {
+            title: String(result?.data?.title || fallbackTitle || "").trim(),
+            description: String(result?.data?.description || "").trim(),
+            blocks,
+            provider: result.provider,
+            model: result.model
+          },
+          200,
+          corsHeaders
+        );
+      }
+
+      // --- ROUTE 7: AI Auto-Key & Explanations for Unkeyed Questions (POST /api/ai/auto-key) ---
+      if (request.method === "POST" && pathname === "/api/ai/auto-key") {
+        const user = await verifyFirebaseToken(
+          request.headers.get("Authorization") || "",
+          env.FIREBASE_PROJECT_ID || "wcs-attendance-tracker"
+        );
+        const body = await request.json().catch(() => ({}));
+        const examTitle = String(body?.title || "").slice(0, 140).trim();
+        const inputQuestions = Array.isArray(body?.questions) ? body.questions.slice(0, 80) : [];
+
+        if (inputQuestions.length === 0) {
+          return jsonResponse(
+            { error: "No questions provided for auto-keying." },
+            400,
+            corsHeaders
+          );
+        }
+
+        const systemPrompt = [
+          "You are an expert subject teacher generating verified answer keys for exam questions.",
+          "For each input question object (with id, type, prompt, options):",
+          "- multipleChoice: return correctOptionIndices with the single best 0-based option index and a concise 1-sentence rationale.",
+          "- checkboxes: return correctOptionIndices with all correct 0-based indices and a concise rationale.",
+          "- identification: return the concise, exact expected correctAnswer string and a brief rationale.",
+          "- essay: return a concise grading rubric (key concepts expected).",
+          "Keep every id identical to the input id."
+        ].join("\n");
+
+        const compactPayload = inputQuestions.map((q) => ({
+          id: String(q.id),
+          type: q.type,
+          prompt: String(q.prompt || q.text || "").slice(0, 1200),
+          options: Array.isArray(q.options) ? q.options.slice(0, 10) : []
+        }));
+
+        const result = await runZeroBillingAiChain({
+          env,
+          mode: "autokey",
+          systemPrompt,
+          userText: `${examTitle ? `Exam: ${examTitle}\n` : ""}Questions JSON:\n${JSON.stringify(compactPayload)}`,
+          filePart: null,
+          schema: AUTO_KEY_SCHEMA
+        });
+
+        const answers = Array.isArray(result?.data?.answers) ? result.data.answers : [];
+        console.log(
+          JSON.stringify({
+            event: "ai_auto_key",
+            by: user.uid,
+            provider: result.provider,
+            model: result.model,
+            count: answers.length
+          })
+        );
+
+        return jsonResponse(
+          {
+            answers,
+            provider: result.provider,
+            model: result.model
+          },
+          200,
+          corsHeaders
+        );
+      }
+
+      // --- ROUTE 8: Public Google Form Fetch & Parser (POST /api/forms/fetch-public) ---
+      if (request.method === "POST" && pathname === "/api/forms/fetch-public") {
+        const user = await verifyFirebaseToken(
+          request.headers.get("Authorization") || "",
+          env.FIREBASE_PROJECT_ID || "wcs-attendance-tracker"
+        );
+        const body = await request.json().catch(() => ({}));
+        const rawUrl = String(body?.url || "").trim();
+
+        let parsedInput;
+        try {
+          parsedInput = new URL(rawUrl);
+        } catch {
+          return jsonResponse(
+            { error: "Please provide a valid Google Forms URL." },
+            400,
+            corsHeaders
+          );
+        }
+
+        const inputHost = parsedInput.hostname.toLowerCase();
+        const isGoogleFormHost =
+          (inputHost === "docs.google.com" && parsedInput.pathname.startsWith("/forms/")) ||
+          inputHost === "forms.gle";
+
+        if (parsedInput.protocol !== "https:" || !isGoogleFormHost) {
+          return jsonResponse(
+            { error: "Only https://docs.google.com/forms/... and https://forms.gle/... links are allowed." },
+            400,
+            corsHeaders
+          );
+        }
+
+        const formId = extractGoogleFormEditId(parsedInput.toString());
+        const fetchTarget =
+          formId && !parsedInput.pathname.endsWith("/viewform")
+            ? `https://docs.google.com/forms/d/${formId}/viewform`
+            : parsedInput.toString();
+
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 15000);
+        let response;
+        let html = "";
+        try {
+          response = await fetch(fetchTarget, {
+            method: "GET",
+            redirect: "follow",
+            headers: {
+              Accept: "text/html,application/xhtml+xml",
+              "User-Agent": "Mozilla/5.0 (compatible; WSIPortal/1.0)"
+            },
+            signal: controller.signal
+          });
+          html = await response.text();
+        } catch (fetchErr) {
+          const isTimeout = fetchErr?.name === "AbortError";
+          return jsonResponse(
+            {
+              ok: false,
+              requiresAuth: false,
+              formId,
+              error: isTimeout
+                ? "Google Forms timed out. Try again or use Direct Drive Script."
+                : "Could not reach Google Forms. Check the link and try again."
+            },
+            200,
+            corsHeaders
+          );
+        } finally {
+          clearTimeout(timer);
+        }
+
+        let finalHost = "";
+        try {
+          finalHost = new URL(response.url || fetchTarget).hostname.toLowerCase();
+        } catch {
+          finalHost = inputHost;
+        }
+
+        if (
+          finalHost === "accounts.google.com" ||
+          response.status === 401 ||
+          response.status === 403
+        ) {
+          return jsonResponse(
+            {
+              ok: false,
+              requiresAuth: true,
+              formId,
+              error:
+                "This Google Form requires sign-in (private/restricted). Use the Direct Drive Script option to convert it straight from your Google Drive with all Answer Keys & Points preserved."
+            },
+            200,
+            corsHeaders
+          );
+        }
+
+        if (finalHost !== "docs.google.com") {
+          return jsonResponse(
+            { error: "The provided link did not resolve to a Google Form." },
+            400,
+            corsHeaders
+          );
+        }
+
+        const arrayLiteral = extractJsArrayLiteralAfter(html, "var FB_PUBLIC_LOAD_DATA_");
+        if (!arrayLiteral) {
+          return jsonResponse(
+            {
+              ok: false,
+              requiresAuth: true,
+              formId,
+              error:
+                "Could not read public form data (the form may be closed or restricted). Use the Direct Drive Script option instead."
+            },
+            200,
+            corsHeaders
+          );
+        }
+
+        let rawData;
+        try {
+          rawData = JSON.parse(arrayLiteral);
+        } catch {
+          return jsonResponse(
+            { error: "Failed to decode Google Form structure." },
+            502,
+            corsHeaders
+          );
+        }
+
+        const parsed = parsePublicGoogleFormPayload(rawData);
+        console.log(
+          JSON.stringify({
+            event: "fetch_public_form",
+            by: user.uid,
+            formId,
+            questionCount: parsed.questions.length
+          })
+        );
+
+        return jsonResponse(
+          {
+            ok: true,
+            formId,
+            sourceUrl: response.url || fetchTarget,
+            ...parsed
+          },
+          200,
+          corsHeaders
+        );
+      }
+
       return jsonResponse({ error: "Not found" }, 404, corsHeaders);
     } catch (err) {
       const msg = err?.message || "Worker request failed";
       const isAuthErr =
         msg.includes("Token") || msg.includes("Bearer") || msg.includes("JWT") || msg.includes("Signing");
-      console.error(JSON.stringify({ event: "worker_error", pathname, message: msg }));
-      return jsonResponse({ error: msg }, isAuthErr ? 401 : 500, corsHeaders);
+      const statusCode = isAuthErr
+        ? 401
+        : Number(err?.status) >= 400 && Number(err?.status) < 600
+        ? Number(err.status)
+        : 500;
+      console.error(JSON.stringify({ event: "worker_error", pathname, message: msg, statusCode }));
+      return jsonResponse({ error: msg }, statusCode, corsHeaders);
     }
   },
 

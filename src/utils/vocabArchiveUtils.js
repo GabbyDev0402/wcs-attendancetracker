@@ -243,3 +243,16 @@ export function groupVocabSubmissionsByDate(submissions = []) {
 
   return groups;
 }
+
+/**
+ * Trim long vocabulary word labels or paragraph entries cleanly at a word boundary
+ * for compact card previews without squeezing layout columns.
+ */
+export function truncateVocabPreviewText(text = "", maxChars = 220) {
+  const str = String(text || "").trim();
+  if (!maxChars || str.length <= maxChars) return { text: str, truncated: false };
+  const slice = str.slice(0, maxChars);
+  const lastSpace = slice.lastIndexOf(" ");
+  const clean = lastSpace > Math.floor(maxChars * 0.6) ? slice.slice(0, lastSpace) : slice;
+  return { text: `${clean.trimEnd()}…`, truncated: true };
+}
