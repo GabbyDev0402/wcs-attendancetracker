@@ -1,0 +1,589 @@
+diff --git a/firestore.rules b/firestore.rules
+index 60a5003..6d2ea49 100644
+--- a/firestore.rules
++++ b/firestore.rules
+@@ -189,6 +189,376 @@ service cloud.firestore {
+         );
+     }
+ 
++    // Game Maker Live Quiz
++    // The preserved users rule lets clients modify their own role and enrollment.
++    // Enable Game Maker only after the fields used for authorization are protected.
++    function gameMakerAuthorizationReady() {
++      return false;
++    }
++
++    function profilePath(uid) {
++      return /databases/$(database)/documents/users/$(uid);
++    }
++    function role(expected) {
++      return gameMakerAuthorizationReady() && request.auth != null
++        && get(profilePath(request.auth.uid)).data.role == expected;
++    }
++    function administrator() {
++      return role('admin');
++    }
++    function teacher(uid) {
++      return role('teacher') && request.auth.uid == uid;
++    }
++    function enrolled(tag) {
++      return role('student') && tag in get(profilePath(request.auth.uid)).data.get('enrolledClasses', []);
++    }
++    function accessPath(tag) {
++      return /databases/$(database)/documents/gameClassAccess/$(tag);
++    }
++    function lockPath(tag) {
++      return /databases/$(database)/documents/activeGames/$(tag);
++    }
++    function sessionPath(id) {
++      return /databases/$(database)/documents/gameSessions/$(id);
++    }
++    function gamePath(id) {
++      return /databases/$(database)/documents/games/$(id);
++    }
++    function contentPath(id) {
++      return /databases/$(database)/documents/games/$(id)/content/quiz;
++    }
++    function privatePath(id) {
++      return /databases/$(database)/documents/gameSessions/$(id)/private/quiz;
++    }
++    function playerPath(id, uid) {
++      return /databases/$(database)/documents/gameSessions/$(id)/players/$(uid);
++    }
++    function exact(data, fields) {
++      return data is map && data.keys().hasAll(fields) && data.keys().hasOnly(fields);
++    }
++    function text(value, max) {
++      return value is string && value.size() <= max;
++    }
++    function nonempty(value, max) {
++      return text(value, max) && value.size() > 0;
++    }
++    function listSize(value, max) {
++      return value is list && value.size() <= max;
++    }
++    function count(value, max) {
++      return value is int && value >= 0 && value <= max;
++    }
++    function dateOrNull(value) {
++      return value == null || value is timestamp;
++    }
++    function validGame(data) {
++      return exact(data, ['schemaVersion', 'gameType', 'ownerId', 'title', 'titleNormalized',
++        'subject', 'classTags', 'questionCount', 'state', 'revision', 'createdAt', 'updatedAt'])
++        && data.schemaVersion == 1 && data.gameType == 'live_quiz'
++        && nonempty(data.ownerId, 128) && text(data.title, 120)
++        && text(data.titleNormalized, 120) && text(data.subject, 120)
++        && listSize(data.classTags, 50) && count(data.questionCount, 50)
++        && (data.state == 'draft' || (data.state == 'ready' && data.title.size() > 0 && data.questionCount > 0))
++        && data.revision is int && data.revision > 0
++        && data.createdAt is timestamp && data.updatedAt == request.time;
++    }
++    function validRevisionPair(id, data) {
++      let content = getAfter(contentPath(id)).data;
++      return content.revision == data.revision && content.questions.size() == data.questionCount;
++    }
++    function validContent(id, data) {
++      let game = getAfter(gamePath(id)).data;
++      return exact(data, ['schemaVersion', 'revision', 'questions']) && data.schemaVersion == 1
++        && data.revision == game.revision && listSize(data.questions, 50)
++        && data.questions.size() == game.questionCount;
++    }
++    match /games/{id} {
++      allow read: if teacher(resource.data.ownerId);
++      allow create: if teacher(request.resource.data.ownerId) && validGame(request.resource.data)
++        && request.resource.data.revision == 1 && request.resource.data.createdAt == request.time
++        && validRevisionPair(id, request.resource.data);
++      allow update: if teacher(resource.data.ownerId) && validGame(request.resource.data)
++        && request.resource.data.ownerId == resource.data.ownerId
++        && request.resource.data.createdAt == resource.data.createdAt
++        && request.resource.data.revision == resource.data.revision + 1
++        && validRevisionPair(id, request.resource.data);
++      allow delete: if teacher(resource.data.ownerId) && !existsAfter(contentPath(id));
++
++      match /content/quiz {
++        allow get: if teacher(get(gamePath(id)).data.ownerId);
++        allow create: if teacher(getAfter(gamePath(id)).data.ownerId)
++          && !exists(gamePath(id)) && validContent(id, request.resource.data);
++        allow update: if teacher(get(gamePath(id)).data.ownerId)
++          && validContent(id, request.resource.data)
++          && request.resource.data.revision == resource.data.revision + 1;
++        allow delete: if teacher(get(gamePath(id)).data.ownerId) && !existsAfter(gamePath(id));
++      }
++    }
++
++    function validAccess(tag, data) {
++      return exact(data, ['teacherId', 'classId', 'classTag', 'className', 'enabled', 'updatedAt'])
++        && nonempty(data.teacherId, 128) && nonempty(data.classId, 180)
++        && data.classTag == tag && tag == data.teacherId + '_' + data.classId
++        && nonempty(data.className, 240) && data.enabled is bool && data.updatedAt == request.time;
++    }
++    match /gameClassAccess/{tag} {
++      allow read: if administrator() || teacher(resource.data.teacherId);
++      allow create: if administrator() && validAccess(tag, request.resource.data);
++      allow update: if administrator() && validAccess(tag, request.resource.data)
++        && request.resource.data.teacherId == resource.data.teacherId
++        && request.resource.data.classId == resource.data.classId;
++    }
++    function enabledClass(data) {
++      let access = get(accessPath(data.classTag)).data;
++      return access.enabled == true && access.teacherId == data.hostId && access.classId == data.classId;
++    }
++    function validDiscovery(tag, data) {
++      let session = getAfter(sessionPath(data.sessionId)).data;
++      return exact(data, ['sessionId', 'hostId', 'classTag', 'className', 'title', 'createdAt', 'expiresAt'])
++        && nonempty(data.sessionId, 128) && data.classTag == tag && session.classTag == tag
++        && data.hostId == session.hostId && data.className == session.className && data.title == session.title
++        && data.createdAt == request.time && data.createdAt == session.createdAt
++        && data.expiresAt == session.expiresAt && session.status == 'active' && session.phase == 'lobby';
++    }
++    match /activeGames/{tag} {
++      // Path-based membership enables an explicit document-ID in query. The client hides expired cards.
++      allow read: if administrator() || enrolled(tag) || teacher(resource.data.hostId) ||
++        (role('teacher') && get(accessPath(tag)).data.teacherId == request.auth.uid);
++      allow create: if teacher(request.resource.data.hostId) && validDiscovery(tag, request.resource.data);
++      allow update: if teacher(resource.data.hostId) && teacher(request.resource.data.hostId)
++        && resource.data.expiresAt <= request.time && validDiscovery(tag, request.resource.data);
++      allow delete: if administrator() ||
++        (teacher(resource.data.hostId) && (resource.data.expiresAt <= request.time ||
++          getAfter(sessionPath(resource.data.sessionId)).data.status in ['finished', 'abandoned']));
++    }
++
++    function validImage(image) {
++      return image == null || (exact(image, ['url', 'key', 'alt'])
++        && nonempty(image.url, 2048) && image.url.matches('https://.+')
++        && nonempty(image.key, 512) && image.key.matches('task-media/.+')
++        && text(image.alt, 240));
++    }
++    function validPublicQuestion(q, index) {
++      return exact(q, ['index', 'type', 'prompt', 'image', 'options', 'durationSec', 'points'])
++        && q.index == index && q.type in ['multiple_choice', 'true_false']
++        && (q.prompt == null || text(q.prompt, 500)) && validImage(q.image)
++        && listSize(q.options, 4) && q.options.size() >= 2
++        && (q.type != 'true_false' || q.options.size() == 2)
++        && nonempty(q.options[0], 160) && nonempty(q.options[1], 160)
++        && (q.options.size() < 3 || nonempty(q.options[2], 160))
++        && (q.options.size() < 4 || nonempty(q.options[3], 160))
++        && q.durationSec in [10, 20, 30, 60] && q.points in [0, 1000, 2000];
++    }
++    function validResult(result, q) {
++      return exact(result, ['index', 'correctIndex', 'distribution', 'answeredIds', 'correctIds',
++        'answeredCount', 'correctCount', 'eligibleCount'])
++        && result.index == q.index && count(result.correctIndex, q.options.size() - 1)
++        && listSize(result.distribution, 4) && result.distribution.size() == q.options.size()
++        && listSize(result.answeredIds, 50) && listSize(result.correctIds, 50)
++        && result.answeredCount == result.answeredIds.size() && result.correctCount == result.correctIds.size()
++        && count(result.eligibleCount, 50) && result.correctCount <= result.answeredCount
++        && result.answeredCount <= result.eligibleCount;
++    }
++    function validSession(data) {
++      let settings = data.settings;
++      return exact(data, ['schemaVersion', 'gameType', 'gameId', 'sourceRevision', 'hostId',
++        'classId', 'classTag', 'className', 'title', 'settings', 'status', 'phase', 'version',
++        'questionCount', 'qIndex', 'activeQuestion', 'questionStartedAt', 'acceptingAnswers', 'closedAt',
++        'eligiblePlayerIds', 'standings', 'result', 'accuracy', 'scoredThrough', 'createdAt',
++        'updatedAt', 'finishedAt', 'expiresAt'])
++        && data.schemaVersion == 1 && data.gameType == 'live_quiz'
++        && nonempty(data.gameId, 128) && nonempty(data.hostId, 128)
++        && data.sourceRevision is int && data.sourceRevision > 0
++        && nonempty(data.classId, 180) && data.classTag == data.hostId + '_' + data.classId
++        && nonempty(data.className, 240) && nonempty(data.title, 120)
++        && exact(settings, ['showQuestionsOnStudentScreens', 'shuffleOptions', 'soundEnabled'])
++        && settings.showQuestionsOnStudentScreens is bool && settings.shuffleOptions is bool && settings.soundEnabled is bool
++        && data.status in ['active', 'finished', 'abandoned']
++        && data.phase in ['lobby', 'question', 'reveal', 'leaderboard', 'finished']
++        && data.version is int && data.version > 0
++        && count(data.questionCount, 50) && data.questionCount > 0
++        && count(data.qIndex + 1, data.questionCount) && count(data.scoredThrough + 1, data.qIndex + 1)
++        && (data.activeQuestion == null || validPublicQuestion(data.activeQuestion, data.qIndex))
++        && (data.result == null || (data.phase in ['reveal', 'leaderboard', 'finished']
++          && validResult(data.result, data.activeQuestion)))
++        && (data.status == 'active' ? data.finishedAt == null : data.finishedAt == request.time)
++        && (data.status == 'finished') == (data.phase == 'finished')
++        && dateOrNull(data.questionStartedAt) && dateOrNull(data.closedAt)
++        && data.acceptingAnswers is bool
++        && (!data.acceptingAnswers || (data.phase == 'question' && data.status == 'active'
++          && data.activeQuestion != null && data.questionStartedAt is timestamp && data.closedAt == null))
++        && listSize(data.eligiblePlayerIds, 50) && listSize(data.standings, 50) && listSize(data.accuracy, 50)
++        && data.createdAt is timestamp && data.updatedAt == request.time && data.expiresAt is timestamp;
++    }
++    function validLaunch(id, data) {
++      let game = get(gamePath(data.gameId)).data;
++      return enabledClass(data) && game.ownerId == data.hostId && game.state == 'ready'
++        && game.revision == data.sourceRevision && game.questionCount == data.questionCount
++        && game.title == data.title && get(accessPath(data.classTag)).data.className == data.className
++        && data.status == 'active' && data.phase == 'lobby' && data.version == 1
++        && data.qIndex == -1 && data.scoredThrough == -1 && !data.acceptingAnswers
++        && data.activeQuestion == null && data.questionStartedAt == null && data.closedAt == null
++        && data.result == null && data.eligiblePlayerIds.size() == 0
++        && data.standings.size() == 0 && data.accuracy.size() == 0
++        && data.createdAt == request.time && data.expiresAt > request.time
++        && data.expiresAt <= request.time + duration.value(4, 'h')
++        && getAfter(lockPath(data.classTag)).data.sessionId == id && existsAfter(privatePath(id));
++    }
++    function changedOnly(before, after, fields) {
++      return after.diff(before).affectedKeys().hasOnly(fields.concat(['version', 'updatedAt']));
++    }
++    function opensQuestion(before, after) {
++      return before.phase in ['lobby', 'leaderboard'] && after.phase == 'question'
++        && after.qIndex == before.qIndex + 1 && after.questionStartedAt == request.time
++        && after.activeQuestion != null && after.acceptingAnswers && after.result == null
++        && after.eligiblePlayerIds.size() > 0
++        && (after.settings.showQuestionsOnStudentScreens ||
++          (after.activeQuestion.prompt == null && after.activeQuestion.image == null))
++        && changedOnly(before, after, ['phase', 'qIndex', 'activeQuestion', 'questionStartedAt',
++          'acceptingAnswers', 'closedAt', 'result', 'eligiblePlayerIds']);
++    }
++    function progresses(before, after) {
++      return opensQuestion(before, after)
++        || (before.phase == 'lobby' && after.phase == 'lobby'
++          && after.settings.diff(before.settings).affectedKeys().hasOnly(['soundEnabled'])
++          && changedOnly(before, after, ['settings']))
++        || (before.phase == 'question' && after.phase == 'question' && before.acceptingAnswers
++          && !after.acceptingAnswers && after.closedAt == request.time
++          && changedOnly(before, after, ['acceptingAnswers', 'closedAt']))
++        || (before.phase == 'question' && !before.acceptingAnswers && before.closedAt is timestamp
++          && after.phase == 'reveal' && before.scoredThrough < before.qIndex
++          && after.scoredThrough == before.qIndex && after.result != null
++          && after.accuracy.size() == before.accuracy.size() + 1
++          && changedOnly(before, after, ['phase', 'result', 'scoredThrough', 'standings', 'accuracy']))
++        || (before.phase == 'reveal' && after.phase == 'leaderboard' && changedOnly(before, after, ['phase']));
++    }
++    function removedOwnLock(id, tag) {
++      return !existsAfter(lockPath(tag)) || getAfter(lockPath(tag)).data.sessionId != id;
++    }
++    function endsSession(id, before, after) {
++      return !after.acceptingAnswers && removedOwnLock(id, before.classTag) &&
++        ((after.status == 'abandoned' && changedOnly(before, after,
++          ['status', 'acceptingAnswers', 'finishedAt']))
++        || (after.status == 'finished' && before.phase == 'leaderboard'
++          && before.qIndex == before.questionCount - 1 && after.expiresAt > request.time
++          && after.expiresAt <= request.time + duration.value(30, 'd')
++          && changedOnly(before, after, ['status', 'phase', 'finishedAt', 'expiresAt'])));
++    }
++    function canUpdateSession(id, before, after) {
++      return validSession(after) && before.status == 'active' && after.version == before.version + 1
++        && ((teacher(before.hostId) &&
++          ((before.expiresAt > request.time && enabledClass(before)
++            && ((after.status == 'active' && progresses(before, after))
++              || (after.status == 'finished' && endsSession(id, before, after))))
++            || (after.status == 'abandoned' && endsSession(id, before, after))))
++          || (administrator() && after.status == 'abandoned' && endsSession(id, before, after)
++            && getAfter(accessPath(before.classTag)).data.enabled == false));
++    }
++    function isJoined(id, uid) {
++      return get(playerPath(id, uid)).data.state == 'joined';
++    }
++    function canDiscoverSession(session) {
++      return enrolled(session.classTag) && session.expiresAt > request.time
++        && enabledClass(session) && get(profilePath(session.hostId)).data.role == 'teacher';
++    }
++    function canPlay(id, session) {
++      return canDiscoverSession(session) && session.status in ['active', 'finished']
++        && isJoined(id, request.auth.uid);
++    }
++    function validPrivateQuiz(id, data) {
++      let session = getAfter(sessionPath(id)).data;
++      return exact(data, ['questions', 'sourceRevision', 'createdAt', 'expiresAt'])
++        && listSize(data.questions, 50) && data.questions.size() == session.questionCount
++        && data.sourceRevision == session.sourceRevision && data.createdAt == request.time
++        && data.expiresAt is timestamp && data.expiresAt >= session.expiresAt
++        && data.expiresAt <= session.expiresAt + duration.value(24, 'h');
++    }
++    function validPlayer(uid, data) {
++      return exact(data, ['studentId', 'displayName', 'avatarUrl', 'state', 'joinedAt', 'expiresAt'])
++        && data.studentId == uid && nonempty(data.displayName, 160)
++        && (data.avatarUrl == null || (nonempty(data.avatarUrl, 2048) && data.avatarUrl.matches('https://.+')))
++        && data.state in ['joined', 'removed'] && data.joinedAt is timestamp && data.expiresAt is timestamp;
++    }
++    function normalizedName(value) {
++      return value is string ? value.trim().replace('[[:space:]]+', ' ').lower() : '';
++    }
++    function matchesPlayerProfile(data) {
++      let profile = get(profilePath(request.auth.uid)).data;
++      let international = normalizedName(profile.get('internationalName', ''));
++      let national = normalizedName(profile.get('nationalName', ''));
++      let base = normalizedName(profile.get('name', ''));
++      let other = national != '' && national != international ? national : base;
++      let name = international != '' && other != '' && other != international
++        ? international + ' (' + other + ')'
++        : (base != '' ? base : (international != '' ? international : (national != '' ? national : 'unknown student')));
++      let photo = profile.get('photoURL', null);
++      let avatar = profile.get('avatar', null);
++      return normalizedName(data.displayName) == name &&
++        data.avatarUrl == (photo != null && photo != '' ? photo : (avatar != '' ? avatar : null));
++    }
++    function validAnswer(id, answerId, data) {
++      let session = get(sessionPath(id)).data;
++      return exact(data, ['studentId', 'qIndex', 'selectedIndex', 'submittedAt', 'expiresAt'])
++        && canPlay(id, session) && session.status == 'active' && session.phase == 'question'
++        && session.acceptingAnswers && request.auth.uid in session.eligiblePlayerIds
++        && data.studentId == request.auth.uid && data.qIndex == session.qIndex
++        && answerId == string(session.qIndex) + '_' + request.auth.uid
++        && count(data.selectedIndex, session.activeQuestion.options.size() - 1)
++        && data.submittedAt == request.time && request.time >= session.questionStartedAt
++        && request.time < session.questionStartedAt + duration.value(session.activeQuestion.durationSec, 's')
++        && data.expiresAt == session.expiresAt + duration.value(24, 'h');
++    }
++    match /gameSessions/{id} {
++      allow get: if administrator() || teacher(resource.data.hostId)
++        || (canDiscoverSession(resource.data) && resource.data.status == 'active'
++          && !exists(playerPath(id, request.auth.uid)))
++        || canPlay(id, resource.data);
++      allow list: if administrator() || teacher(resource.data.hostId);
++      allow create: if teacher(request.resource.data.hostId) && validSession(request.resource.data)
++        && validLaunch(id, request.resource.data);
++      allow update: if canUpdateSession(id, resource.data, request.resource.data);
++
++      match /private/quiz {
++        allow get: if teacher(get(sessionPath(id)).data.hostId);
++        allow create: if teacher(getAfter(sessionPath(id)).data.hostId) && !exists(sessionPath(id))
++          && validPrivateQuiz(id, request.resource.data);
++      }
++      match /players/{uid} {
++        allow get: if teacher(get(sessionPath(id)).data.hostId)
++          || (enrolled(get(sessionPath(id)).data.classTag) && request.auth.uid == uid)
++          || canPlay(id, get(sessionPath(id)).data);
++        allow list: if teacher(get(sessionPath(id)).data.hostId)
++          || (get(sessionPath(id)).data.phase == 'lobby' && canPlay(id, get(sessionPath(id)).data)
++            && resource.data.state == 'joined');
++        allow create: if canDiscoverSession(get(sessionPath(id)).data) && request.auth.uid == uid
++          && get(sessionPath(id)).data.status == 'active' && validPlayer(uid, request.resource.data)
++          && matchesPlayerProfile(request.resource.data)
++          && request.resource.data.state == 'joined' && request.resource.data.joinedAt == request.time
++          && request.resource.data.expiresAt == get(sessionPath(id)).data.expiresAt + duration.value(24, 'h');
++        allow update: if teacher(get(sessionPath(id)).data.hostId)
++          && validPlayer(uid, request.resource.data)
++          && resource.data.state == 'joined' && request.resource.data.state == 'removed'
++          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['state']);
++      }
++      match /answers/{answerId} {
++        allow get: if teacher(get(sessionPath(id)).data.hostId)
++          || (canPlay(id, get(sessionPath(id)).data) && answerId.matches('[0-9]+_.+')
++            && answerId.replace('^[0-9]+_', '') == request.auth.uid);
++        allow list: if teacher(get(sessionPath(id)).data.hostId);
++        allow create: if validAnswer(id, answerId, request.resource.data);
++      }
++      match /clock/{uid} {
++        function ownsClock() {
++          let session = get(sessionPath(id)).data;
++          return request.auth != null && request.auth.uid == uid
++            && (teacher(session.hostId) || canPlay(id, session));
++        }
++        allow get, delete: if ownsClock();
++        allow create, update: if ownsClock() && exact(request.resource.data, ['measuredAt'])
++          && request.resource.data.measuredAt == request.time;
++      }
++    }
++
+     // Default deny for all other collections
+     match /{document=**} {
+       allow read, write: if false;
+diff --git a/firestore.indexes.json b/firestore.indexes.json
+index f22b8de..3570917 100644
+--- a/firestore.indexes.json
++++ b/firestore.indexes.json
+@@ -1 +1,202 @@
+-{ "indexes": [], "fieldOverrides": [] }
++{
++  "indexes": [
++    {
++      "collectionGroup": "games",
++      "queryScope": "COLLECTION",
++      "fields": [
++        {
++          "fieldPath": "ownerId",
++          "order": "ASCENDING"
++        },
++        {
++          "fieldPath": "updatedAt",
++          "order": "DESCENDING"
++        }
++      ]
++    },
++    {
++      "collectionGroup": "games",
++      "queryScope": "COLLECTION",
++      "fields": [
++        {
++          "fieldPath": "ownerId",
++          "order": "ASCENDING"
++        },
++        {
++          "fieldPath": "classTags",
++          "arrayConfig": "CONTAINS"
++        },
++        {
++          "fieldPath": "updatedAt",
++          "order": "DESCENDING"
++        }
++      ]
++    },
++    {
++      "collectionGroup": "games",
++      "queryScope": "COLLECTION",
++      "fields": [
++        {
++          "fieldPath": "ownerId",
++          "order": "ASCENDING"
++        },
++        {
++          "fieldPath": "subject",
++          "order": "ASCENDING"
++        },
++        {
++          "fieldPath": "updatedAt",
++          "order": "DESCENDING"
++        }
++      ]
++    },
++    {
++      "collectionGroup": "games",
++      "queryScope": "COLLECTION",
++      "fields": [
++        {
++          "fieldPath": "ownerId",
++          "order": "ASCENDING"
++        },
++        {
++          "fieldPath": "subject",
++          "order": "ASCENDING"
++        },
++        {
++          "fieldPath": "classTags",
++          "arrayConfig": "CONTAINS"
++        },
++        {
++          "fieldPath": "updatedAt",
++          "order": "DESCENDING"
++        }
++      ]
++    },
++    {
++      "collectionGroup": "games",
++      "queryScope": "COLLECTION",
++      "fields": [
++        {
++          "fieldPath": "ownerId",
++          "order": "ASCENDING"
++        },
++        {
++          "fieldPath": "titleNormalized",
++          "order": "ASCENDING"
++        }
++      ]
++    },
++    {
++      "collectionGroup": "games",
++      "queryScope": "COLLECTION",
++      "fields": [
++        {
++          "fieldPath": "ownerId",
++          "order": "ASCENDING"
++        },
++        {
++          "fieldPath": "classTags",
++          "arrayConfig": "CONTAINS"
++        },
++        {
++          "fieldPath": "titleNormalized",
++          "order": "ASCENDING"
++        }
++      ]
++    },
++    {
++      "collectionGroup": "games",
++      "queryScope": "COLLECTION",
++      "fields": [
++        {
++          "fieldPath": "ownerId",
++          "order": "ASCENDING"
++        },
++        {
++          "fieldPath": "subject",
++          "order": "ASCENDING"
++        },
++        {
++          "fieldPath": "titleNormalized",
++          "order": "ASCENDING"
++        }
++      ]
++    },
++    {
++      "collectionGroup": "games",
++      "queryScope": "COLLECTION",
++      "fields": [
++        {
++          "fieldPath": "ownerId",
++          "order": "ASCENDING"
++        },
++        {
++          "fieldPath": "subject",
++          "order": "ASCENDING"
++        },
++        {
++          "fieldPath": "classTags",
++          "arrayConfig": "CONTAINS"
++        },
++        {
++          "fieldPath": "titleNormalized",
++          "order": "ASCENDING"
++        }
++      ]
++    },
++    {
++      "collectionGroup": "gameSessions",
++      "queryScope": "COLLECTION",
++      "fields": [
++        {
++          "fieldPath": "hostId",
++          "order": "ASCENDING"
++        },
++        {
++          "fieldPath": "status",
++          "order": "ASCENDING"
++        },
++        {
++          "fieldPath": "updatedAt",
++          "order": "DESCENDING"
++        }
++      ]
++    },
++    {
++      "collectionGroup": "gameSessions",
++      "queryScope": "COLLECTION",
++      "fields": [
++        {
++          "fieldPath": "status",
++          "order": "ASCENDING"
++        },
++        {
++          "fieldPath": "expiresAt",
++          "order": "ASCENDING"
++        }
++      ]
++    }
++  ],
++  "fieldOverrides": [
++    {
++      "collectionGroup": "gameSessions",
++      "fieldPath": "standings",
++      "indexes": []
++    },
++    {
++      "collectionGroup": "gameSessions",
++      "fieldPath": "accuracy",
++      "indexes": []
++    },
++    {
++      "collectionGroup": "gameSessions",
++      "fieldPath": "activeQuestion",
++      "indexes": []
++    },
++    {
++      "collectionGroup": "gameSessions",
++      "fieldPath": "result",
++      "indexes": []
++    }
++  ]
++}

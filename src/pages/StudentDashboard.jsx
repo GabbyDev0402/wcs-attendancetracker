@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
+import LiveGameBanner from "../features/gameMaker/components/LiveGameBanner";
 import { toast, confirmDialog } from "../context/FeedbackContext";
 import { db } from "../firebase/config";
 import { collection, query, where, getDocs, doc, getDoc, setDoc, updateDoc, deleteDoc } from "firebase/firestore";
@@ -657,6 +658,7 @@ export default function StudentDashboard() {
   return (
     <div className="space-y-6 animate-fade-in">
       {/* Compact Student Header Strip + Summary Metrics + Today's To-Do */}
+      <LiveGameBanner user={user} />
       <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 sm:p-6 shadow-xs border border-slate-200 dark:border-slate-800 space-y-5 transition-colors">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           {/* Avatar + Welcome */}

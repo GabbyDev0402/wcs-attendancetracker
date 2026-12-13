@@ -1,0 +1,176 @@
+import { useEffect, useRef, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { ArrowLeft, ChevronRight, FileSpreadsheet, Printer, RotateCcw } from "lucide-react";
+import { useAuth } from "../context/AuthContext";
+import { db } from "../firebase/config";
+import { accuracy, loadReport, reportPage, reviewMistakes } from "../features/gameMaker/services/gameReportService";
+import { downloadReport } from "../features/gameMaker/utils/reportExport";
+
+const base = "/teacher/game-maker/reports";
+const card = "rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900";
+const button = "inline-flex items-center justify-center gap-2 rounded-xl border border-slate-400/40 px-4 py-2.5 text-sm font-semibold enabled:cursor-pointer enabled:hover:bg-brand-500/10 disabled:opacity-50";
+const percent = n => n == null ? "—" : n + "%";
+const date = s => s.finishedAt.toDate().toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+const failure = err => err.code === "failed-precondition" ? "Check the gameSessions history index in Firebase." : err.message;
+
+function History({ uid }) {
+  const [page, setPage] = useState({ rows: [], next: null });
+  const [tag, setTag] = useState("");
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let alive = true;
+    reportPage(db, uid).then(data => { if (alive) setPage(data); })
+      .catch(err => { if (alive) setError(failure(err)); })
+      .finally(() => { if (alive) setBusy(false); });
+    return () => { alive = false; };
+  }, [uid]);
+  async function more() {
+    setBusy(true);
+    setError("");
+    try {
+      const data = await reportPage(db, uid, page.next);
+      setPage({ ...data, rows: [...page.rows, ...data.rows] });
+    } catch (err) { setError(failure(err)); }
+    finally { setBusy(false); }
+  }
+  const classes = new Map(page.rows.map(s => [s.classTag, s.className]));
+  const rows = page.rows.filter(s => !tag || s.classTag === tag);
+  const recent = rows.slice(0, 8).reverse();
+  return <>
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <h1 className="font-heading text-3xl font-bold">Game reports</h1>
+      <select aria-label="Filter by class" className={button + " max-w-full dark:bg-slate-900"} value={tag} onChange={e => setTag(e.target.value)}>
+        <option value="">All classes</option>
+        {[...classes].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+      </select>
+    </div>
+    {!!rows.length && <section className={card}>
+      <h2 className="font-heading text-lg font-bold">{tag ? classes.get(tag) : "Recent games"} · Accuracy</h2>
+      <p className="text-sm text-slate-500 dark:text-slate-400">Last {recent.length} completed games, oldest first. Choose a bar to open its report.</p>
+      <div className="mt-4 flex gap-2 overflow-x-auto">
+        {recent.map(s => {
+          const value = accuracy(s.accuracy);
+          return <Link key={s.id} to={base + "/" + s.id} title={s.title + " · " + date(s)}
+            className="flex min-w-16 max-w-36 flex-1 flex-col items-center gap-1 rounded-lg p-1 text-xs hover:bg-brand-500/10">
+            <strong>{percent(value)}</strong>
+            <div className="flex h-20 w-7 items-end overflow-hidden rounded-lg bg-slate-500/10">
+              <div className="w-full rounded-lg bg-teal-500" style={{ height: value + "%" }} />
+            </div>
+            <span className="w-full truncate text-center">{s.title}</span>
+            <span>{s.finishedAt.toDate().toLocaleDateString(undefined, { month: "short", day: "numeric" })}</span>
+          </Link>;
+        })}
+      </div>
+    </section>}
+    <div className="space-y-3">
+      {rows.map(s => <Link key={s.id} to={base + "/" + s.id} className={card + " flex items-center gap-3 hover:border-brand-400"}>
+        <div className="min-w-0 flex-1"><h2 className="font-bold">{s.title}</h2>
+          <p className="text-sm text-slate-500 dark:text-slate-400">{s.className} · {date(s)}</p>
+          <p className="text-xs">{s.standings.length} players · {s.questionCount} questions</p>
+        </div>
+        <strong className="text-xl">{percent(accuracy(s.accuracy))}</strong><ChevronRight size={18} />
+      </Link>)}
+    </div>
+    {error && <p role="alert">{error}</p>}
+    {busy ? <p role="status">Loading reports…</p> : !rows.length && !error ? <p>Finish a live game to see its report here.</p> : null}
+    {!busy && (page.next || error) && <button onClick={more} className={button}>{error ? "Retry" : "Load older games"}</button>}
+  </>;
+}
+
+function printReport(node) {
+  const popup = window.open("", "_blank");
+  if (!popup) throw new Error("Allow the print window to open, then choose Save as PDF.");
+  const d = popup.document;
+  d.title = "Game report";
+  const style = d.createElement("style");
+  style.textContent = "@page{margin:14mm}body{font:11pt system-ui;color:#172554}table{border-collapse:collapse;width:100%}td,th{padding:6px;text-align:left;border-bottom:1px solid #ddd}article,tr{break-inside:avoid}article{padding:8px 0;border-bottom:1px solid #ccc}h2{break-after:avoid}span{margin-right:10px}";
+  d.head.append(style);
+  d.body.append(node.cloneNode(true));
+  popup.onafterprint = () => popup.close();
+  popup.print();
+}
+
+function Detail({ uid, id }) {
+  const [report, setReport] = useState(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const navigate = useNavigate();
+  const sheet = useRef(null);
+  useEffect(() => {
+    let alive = true;
+    loadReport(db, uid, id).then(data => { if (alive) setReport(data); })
+      .catch(err => { if (alive) setError(failure(err)); });
+    return () => { alive = false; };
+  }, [uid, id]);
+  async function act(task) {
+    setError("");
+    setBusy(true);
+    try { await task(); } catch (err) { setError(failure(err)); }
+    finally { setBusy(false); }
+  }
+  if (!report) return <p role="status">{error || "Loading game results…"}</p>;
+  const { session: s, rounds, students, questions } = report;
+  const missed = rounds.filter(a => a.wrong > 0).sort((a, b) => b.wrong - a.wrong);
+  const focus = students.filter(r => r.attempts && r.correctCount / r.attempts < 0.6);
+  const legacy = students.some(r => !r.attempts);
+  return <>
+    <fieldset disabled={busy} className="flex flex-wrap gap-2">
+      <button className={button} onClick={() => act(() => downloadReport(report))}><FileSpreadsheet size={16} />Excel</button>
+      <button className={button} onClick={() => act(() => printReport(sheet.current))}><Printer size={16} />Print / PDF</button>
+      <button disabled={!missed.length || !questions.length} className={button + " bg-brand-600 text-white enabled:hover:bg-brand-700"}
+        onClick={() => act(async () => {
+          const draft = await reviewMistakes(db, uid, report);
+          navigate("/teacher/game-maker/" + draft.id + "/edit");
+        })}><RotateCcw size={16} />Review mistakes · {missed.length}</button>
+    </fieldset>
+    <p className="text-sm">{!questions.length ? "Original questions are unavailable. Only the saved summary remains." :
+      missed.length ? "Review mistakes creates a separate draft with every question answered incorrectly at least once." : "No incorrect submissions to review."}</p>
+    {error && <p role="alert">{error}</p>}
+    <div ref={sheet} className="space-y-5">
+      <div className={card}>
+        <h1 className="font-heading text-2xl font-bold">{s.title}</h1>
+        <p className="text-sm text-slate-500 dark:text-slate-400">{s.className} · {date(s)}</p>
+        <div className="my-4 flex flex-wrap gap-5 text-lg font-bold">
+          <span className="text-teal-700 dark:text-teal-300">{percent(accuracy(rounds))} accuracy</span>
+          <span>{students.length} players</span><span>{rounds.length} questions</span>
+        </div>
+        <p><strong>Most incorrect submissions · </strong>{missed.length ? missed.filter(a => a.wrong === missed[0].wrong).map(a => "Q" + (a.index + 1)).join(", ") + " (" + missed[0].wrong + " wrong)" : "None"}</p>
+        <p className="mt-2"><strong>Check in below 60% · </strong>{focus.map(r => r.name).join(", ") || (legacy ? "Insufficient data" : "None")}</p>
+      </div>
+      <section className={card}>
+        <h2 className="font-heading text-xl font-bold">Student results</h2>
+        <p className="my-2 text-sm">Accuracy includes skipped questions and excludes rounds before joining. Average time uses submitted answers only. A dash means no data.</p>
+        <div className="overflow-x-auto"><table className="w-full text-left text-sm tabular-nums [&_td]:p-2 [&_th]:p-2">
+          <thead><tr>{["Rank", "Student", "Points", "Correct / eligible", "Answered", "Accuracy", "Avg time"].map(h => <th key={h}>{h}</th>)}</tr></thead>
+          <tbody>{students.map(r => <tr className="border-t border-slate-400/25" key={r.studentId}>
+            <td>{r.rank}</td><td className="font-semibold">{r.name}</td><td>{r.score}</td>
+            <td>{r.correctCount} / {r.attempts ?? "—"}</td><td>{r.responses ?? "—"}</td><td>{percent(r.percent)}</td>
+            <td>{r.seconds == null ? "—" : r.seconds + "s"}</td>
+          </tr>)}</tbody>
+        </table></div>
+      </section>
+      <section className={card}>
+        <h2 className="font-heading text-xl font-bold">Question breakdown</h2>
+        {rounds.map(r => <article key={r.index} className="space-y-2 border-b border-slate-400/25 py-4 last:border-0">
+          <h3 className="font-semibold">Q{r.index + 1} · {r.prompt}</h3>
+          <p className="text-sm">{percent(r.percent)} correct · {r.correctCount} right · {r.wrong} wrong · {r.eligibleCount - r.answeredCount} skipped</p>
+          {r.options.map((o, i) => <div key={i} className={`flex justify-between gap-3 rounded-lg px-3 py-2 text-sm ${o.correct ? "bg-teal-500/15" : "bg-slate-500/10"}`}>
+            <span>{"ABCD"[i]}. {o.label}{o.correct && " ✓ Correct"}</span><span>{o.votes ?? "—"}</span>
+          </div>)}
+        </article>)}
+      </section>
+    </div>
+  </>;
+}
+
+export default function GameReports() {
+  const { user } = useAuth();
+  const { sessionId } = useParams();
+  return <section className="mx-auto max-w-5xl space-y-5 wrap-anywhere text-slate-900 dark:text-white">
+    <Link className="inline-flex items-center gap-2 text-sm font-semibold" to={sessionId ? base : "/teacher/game-maker"}>
+      <ArrowLeft size={16} />{sessionId ? "All reports" : "Game Library"}
+    </Link>
+    {sessionId ? <Detail key={user.id + sessionId} uid={user.id} id={sessionId} /> : <History key={user.id} uid={user.id} />}
+  </section>;
+}

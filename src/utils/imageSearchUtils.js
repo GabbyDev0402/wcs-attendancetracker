@@ -78,14 +78,8 @@ export function parseWikimediaSearchResponse(data, { maxImportWidth = 1200 } = {
       const size = Number(ii.size) || 0;
 
       // Keep imported images fast and cleanly under Worker 5 MB cap
-      let importUrl = ii.url;
-      if (width > maxImportWidth || size > 4_000_000) {
-        if (/\/\d+px-[^/]+$/.test(ii.thumburl)) {
-          importUrl = ii.thumburl.replace(/\/(\d+)px-([^/]+)$/, `/${maxImportWidth}px-$2`);
-        } else {
-          importUrl = ii.thumburl;
-        }
-      }
+      const needsResize = width > maxImportWidth || size > 4_000_000;
+      const importUrl = needsResize ? ii.thumburl : ii.url;
 
       const displayName = cleanDisplayTitle(page.title) || "Wikimedia Image";
       const author = stripHtmlSimple(ii.extmetadata?.Artist?.value || "");
@@ -97,6 +91,7 @@ export function parseWikimediaSearchResponse(data, { maxImportWidth = 1200 } = {
         displayName,
         suggestedName: displayName.slice(0, 60).replace(/[^a-zA-Z0-9._ -]+/g, "_").trim() || "wikimedia-image",
         thumbUrl: ii.thumburl,
+        resizeWidth: needsResize ? maxImportWidth : null,
         importUrl,
         width,
         height,
@@ -122,6 +117,29 @@ export async function searchWikimediaImages(query, options = {}) {
   }
   const data = await resp.json();
   return parseWikimediaSearchResponse(data, options);
+}
+
+// Commons uses discrete thumbnail sizes. Ask for the selected file only,
+// preserving the working preview if a larger rendition is unavailable.
+export async function resolveWikimediaImport(item) {
+  if (!item.resizeWidth || !item.title) return item.importUrl;
+  const params = new URLSearchParams({
+    action: "query", titles: item.title, prop: "imageinfo", iiprop: "url",
+    iiurlwidth: String(item.resizeWidth), format: "json", origin: "*"
+  });
+  try {
+    const response = await fetch(`https://commons.wikimedia.org/w/api.php?${params}`, {
+      signal: AbortSignal.timeout(5000)
+    });
+    if (response.ok) {
+      const data = await response.json();
+      const info = Object.values(data.query.pages)[0]?.imageinfo?.[0];
+      if (info?.thumburl && info.thumburl !== info.url) return info.thumburl;
+    }
+  } catch {
+    // The search result already contains a usable Commons thumbnail.
+  }
+  return item.importUrl;
 }
 
 /**

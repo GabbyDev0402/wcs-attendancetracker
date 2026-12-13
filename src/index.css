@@ -5,6 +5,11 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+@keyframes host-entry {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
 @theme {
   --font-sans: 'Inter', sans-serif;
   --font-heading: 'Outfit', sans-serif;
@@ -697,5 +702,32 @@ sub {
 .rich-text-display [style*="background"] em,
 .rich-text-display [style*="background"] a {
   color: inherit;
+}
+
+
+/* Override the shared Quill skin only inside quiz answer rows. */
+.quiz-choice .choice-plain .ql-toolbar.ql-snow {
+  display: none !important;
+}
+.quiz-choice .compact-quill-wrapper.choice-plain {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  border-radius: 0;
+}
+.quiz-choice .choice-plain .ql-editor {
+  padding: 10px 6px !important;
+  font-size: 1rem !important;
+  line-height: 1.5 !important;
+  overflow-wrap: anywhere;
+}
+.quiz-choice .choice-plain .ql-editor.ql-blank::before {
+  left: 6px !important;
+  right: 0 !important;
+}
+.quiz-choice button[title="Search free images"],
+.quiz-choice button[aria-label$=" image"][title] {
+  width: 2rem;
+  height: 2rem;
 }
 

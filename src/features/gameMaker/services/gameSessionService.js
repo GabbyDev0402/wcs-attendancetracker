@@ -1,0 +1,112 @@
+import { collection, doc, getDocFromServer, getDocsFromServer, query, runTransaction,
+  serverTimestamp, setDoc, Timestamp, where } from "firebase/firestore";
+import { GAME_LIMITS, GAME_SCHEMA_VERSION, GAME_TYPE } from "../constants.js";
+import { validateQuiz } from "../utils/gameValidation.js";
+import { prepareQuestion, publicQuestion, scoreRound } from "../utils/liveQuiz.js";
+import { getGameRoster } from "./gameRosterService.js";
+
+const hour = 3600000;
+export const currentAnswers = (ref, index) => query(collection(ref, "answers"), where("qIndex", "==", index));
+
+export async function clockOffset(ref, uid) {
+  const clock = doc(ref, "clock", uid);
+  const start = Date.now();
+  await setDoc(clock, { measuredAt: serverTimestamp() });
+  const snap = await getDocFromServer(clock);
+  return snap.data().measuredAt.toMillis() - (start + Date.now()) / 2;
+}
+
+export async function launchGame(db, hostId, gameId, classTag, settings) {
+  const ref = doc(collection(db, "gameSessions"));
+  const lock = doc(db, "activeGames", classTag);
+  const game = doc(db, "games", gameId);
+  return runTransaction(db, async tx => {
+    async function read(target, message) {
+      try {
+        return (await tx.get(target)).data();
+      } catch (err) {
+        if (err.code === "permission-denied") throw new Error(message);
+        throw err;
+      }
+    }
+    const access = await read(doc(db, "gameClassAccess", classTag),
+      "Class access is missing or unreadable. Ask an administrator to run Reconcile Game Maker access for this teacher.");
+    if (!access?.enabled || access.teacherId !== hostId || classTag !== hostId + "_" + access.classId)
+      throw new Error("Class access is disabled or out of sync. Check for duplicate assignments and reconcile Game Maker access.");
+    const existing = await read(lock, "Class access verified. Firestore blocked the active game lookup. Check the published activeGames rules.");
+    if (existing && existing.expiresAt.toMillis() > Date.now()) {
+      throw new Error("This class already has a live game. Resume it from the library.");
+    }
+    const meta = await read(game, "This quiz is missing or cannot be read. Refresh the Game Library.");
+    if (meta?.ownerId !== hostId || meta.state !== "ready" || meta.gameType !== GAME_TYPE)
+      throw new Error("Save the quiz as ready before hosting.");
+    const content = await read(doc(game, "content", "quiz"), "The saved questions are missing or unreadable. Reopen the quiz and save it as ready.");
+    if (content?.revision !== meta.revision || content.questions.length !== meta.questionCount)
+      throw new Error("Quiz revision mismatch. Reload the library.");
+    const errors = validateQuiz({ ...meta, questions: content.questions }, { ready: true });
+    if (errors.length) throw new Error(errors[0]);
+    const questions = content.questions.map(q => prepareQuestion(q, settings.shuffleOptions));
+    const expiresAt = Timestamp.fromMillis(Date.now() + GAME_LIMITS.sessionHours * hour - 60000);
+    const base = { hostId, classTag, title: meta.title, className: access.className, createdAt: serverTimestamp(), expiresAt };
+    tx.set(lock, { ...base, sessionId: ref.id });
+    tx.set(ref, {
+      ...base, gameId, schemaVersion: GAME_SCHEMA_VERSION, gameType: GAME_TYPE,
+      sourceRevision: meta.revision, classId: access.classId, settings, status: "active", phase: "lobby",
+      version: 1, questionCount: questions.length, qIndex: -1, activeQuestion: null, questionStartedAt: null,
+      acceptingAnswers: false, closedAt: null, eligiblePlayerIds: [], standings: [], result: null,
+      accuracy: [], scoredThrough: -1, updatedAt: serverTimestamp(), finishedAt: null,
+    });
+    tx.set(doc(ref, "private", "quiz"), {
+      questions, sourceRevision: meta.revision, createdAt: serverTimestamp(),
+      expiresAt: Timestamp.fromMillis(expiresAt.toMillis() + 24 * hour),
+    });
+    return ref.id;
+  });
+}
+
+export async function hostAction(db, hostId, session, action, studentId) {
+  const ref = doc(db, "gameSessions", session.id);
+  let roster, answers;
+  if (action === "next") roster = await getGameRoster(db, hostId, session.classTag);
+  // Only read the final answer set after the server has acknowledged closing.
+  if (action === "score" && session.closedAt)
+    answers = await getDocsFromServer(currentAnswers(ref, session.qIndex));
+
+  return runTransaction(db, async tx => {
+    const s = (await tx.get(ref)).data();
+    if (s?.hostId !== hostId || s.status !== "active" || s.version !== session.version)
+      throw new Error("Session changed. Check the current host screen.");
+    const update = patch => tx.update(ref, { ...patch, version: s.version + 1, updatedAt: serverTimestamp() });
+    if (action === "abandon" || (action === "finish" && s.phase === "leaderboard" && s.qIndex === s.questionCount - 1)) {
+      const lock = doc(db, "activeGames", s.classTag);
+      if ((await tx.get(lock)).data()?.sessionId === ref.id) tx.delete(lock);
+      return update({ acceptingAnswers: false, finishedAt: serverTimestamp(), ...(action === "finish"
+        ? { status: "finished", phase: "finished", expiresAt: Timestamp.fromMillis(Date.now() + 29 * 24 * hour) }
+        : { status: "abandoned" }) });
+    }
+    if (action === "sound" && s.phase === "lobby")
+      return update({ settings: { ...s.settings, soundEnabled: !s.settings.soundEnabled } });
+    if (action === "remove" && s.phase === "lobby") {
+      tx.update(doc(ref, "players", studentId), { state: "removed" });
+      return;
+    }
+    if (action === "close" && s.phase === "question" && s.acceptingAnswers)
+      return update({ acceptingAnswers: false, closedAt: serverTimestamp() });
+    if (action === "leaders" && s.phase === "reveal") return update({ phase: "leaderboard" });
+    const quiz = (await tx.get(doc(ref, "private", "quiz"))).data();
+    if (action === "next" && ["lobby", "leaderboard"].includes(s.phase) && s.qIndex + 1 < s.questionCount) {
+      const qIndex = s.qIndex + 1;
+      const players = await Promise.all(roster.map(p => tx.get(doc(ref, "players", p.studentId))));
+      const eligiblePlayerIds = players.filter(p => p.data()?.state === "joined").map(p => p.id);
+      if (!eligiblePlayerIds.length) throw new Error("Wait for an enrolled student to join.");
+      if (new Set([...s.standings.map(r => r.studentId), ...eligiblePlayerIds]).size > GAME_LIMITS.players)
+        throw new Error("A game supports up to 50 participants.");
+      return update({ phase: "question", qIndex, eligiblePlayerIds, acceptingAnswers: true, result: null,
+        activeQuestion: publicQuestion(quiz.questions[qIndex], qIndex, s.settings.showQuestionsOnStudentScreens),
+        questionStartedAt: serverTimestamp(), closedAt: null });
+    }
+    if (action === "score" && answers && s.phase === "question" && !s.acceptingAnswers && s.scoredThrough < s.qIndex)
+      return update(scoreRound(s, quiz.questions[s.qIndex], answers.docs.map(d => d.data())));
+    throw new Error("This action is no longer available.");
+  });
+}

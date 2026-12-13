@@ -26,6 +26,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Camera,
+  Gamepad2,
   ArrowLeftRight
 } from "lucide-react";
 
@@ -35,6 +36,11 @@ const BADGE_STYLE_MAP = {
   blue: "bg-blue-600 text-white",
   neutral: "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
 };
+
+const teacherTools = [
+  { path: "/teacher/exam-converter", label: "Exam Converter", Icon: ArrowLeftRight },
+  { path: "/teacher/game-maker", label: "Game Maker", Icon: Gamepad2 },
+];
 
 export default function AppShell({ children }) {
   const { user, logout } = useAuth();
@@ -309,7 +315,8 @@ export default function AppShell({ children }) {
   const getCurrentPageTitle = () => {
     const matched = navItems.find((item) => item.isActive);
     if (matched) return matched.name;
-    if (pathname.startsWith("/teacher/exam-converter")) return "Exam Converter";
+    const tool = teacherTools.find(({ path }) => pathname.startsWith(path));
+    if (tool) return tool.label;
     if (pathname.startsWith("/teacher/class/")) return "Classroom";
     return user?.role === "admin" ? "Admin Console" : "Dashboard";
   };
@@ -435,57 +442,60 @@ export default function AppShell({ children }) {
                 Tools
               </p>
             )}
-            {collapsedMode ? (
-              <AdminTooltip label="Exam Converter" align="left" position="top" className="w-full">
+            {teacherTools.map(({ path, label, Icon }) => {
+              const active = pathname.startsWith(path);
+              return collapsedMode ? (
+                <AdminTooltip key={path} label={label} align="left" position="top" className="w-full">
+                  <Link
+                    key={path} to={path} aria-current={active ? "page" : undefined}
+                    aria-label={label}
+                    className={`relative w-full group flex items-center justify-center px-2 py-2.5 rounded-xl text-xs font-semibold transition-all ${
+                      active
+                        ? "bg-brand-100/75 dark:bg-brand-500/15 text-brand-700 dark:text-brand-300 shadow-2xs dark:shadow-none"
+                        : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100"
+                    }`}
+                  >
+                    {active && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-brand-600 dark:bg-brand-400"
+                      />
+                    )}
+                    <Icon
+                      className={`h-4 w-4 shrink-0 transition-colors ${
+                        active
+                          ? "text-brand-700 dark:text-brand-400"
+                          : "text-slate-500 dark:text-slate-500 group-hover:text-brand-600 dark:group-hover:text-brand-400"
+                      }`}
+                    />
+                  </Link>
+                </AdminTooltip>
+              ) : (
                 <Link
-                  to="/teacher/exam-converter"
-                  aria-label="Exam Converter"
-                  className={`relative w-full group flex items-center justify-center px-2 py-2.5 rounded-xl text-xs font-semibold transition-all ${
-                    pathname.startsWith("/teacher/exam-converter")
+                  key={path} to={path} aria-current={active ? "page" : undefined}
+                  className={`relative w-full group flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-semibold transition-all overflow-hidden ${
+                    active
                       ? "bg-brand-100/75 dark:bg-brand-500/15 text-brand-700 dark:text-brand-300 shadow-2xs dark:shadow-none"
                       : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100"
                   }`}
                 >
-                  {pathname.startsWith("/teacher/exam-converter") && (
+                  {active && (
                     <span
                       aria-hidden="true"
                       className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-brand-600 dark:bg-brand-400"
                     />
                   )}
-                  <ArrowLeftRight
+                  <Icon
                     className={`h-4 w-4 shrink-0 transition-colors ${
-                      pathname.startsWith("/teacher/exam-converter")
+                      active
                         ? "text-brand-700 dark:text-brand-400"
                         : "text-slate-500 dark:text-slate-500 group-hover:text-brand-600 dark:group-hover:text-brand-400"
                     }`}
                   />
+                  <span className="truncate">{label}</span>
                 </Link>
-              </AdminTooltip>
-            ) : (
-              <Link
-                to="/teacher/exam-converter"
-                className={`relative w-full group flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-semibold transition-all overflow-hidden ${
-                  pathname.startsWith("/teacher/exam-converter")
-                    ? "bg-brand-100/75 dark:bg-brand-500/15 text-brand-700 dark:text-brand-300 shadow-2xs dark:shadow-none"
-                    : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100"
-                }`}
-              >
-                {pathname.startsWith("/teacher/exam-converter") && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-brand-600 dark:bg-brand-400"
-                  />
-                )}
-                <ArrowLeftRight
-                  className={`h-4 w-4 shrink-0 transition-colors ${
-                    pathname.startsWith("/teacher/exam-converter")
-                      ? "text-brand-700 dark:text-brand-400"
-                      : "text-slate-500 dark:text-slate-500 group-hover:text-brand-600 dark:group-hover:text-brand-400"
-                  }`}
-                />
-                <span className="truncate">Exam Converter</span>
-              </Link>
-            )}
+              );
+            })}
           </div>
         )}
 

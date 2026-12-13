@@ -20,6 +20,12 @@ import StudentTaskSession from './pages/StudentTaskSession';
 import StudentTaskHistory from './pages/StudentTaskHistory';
 import ClassDashboard from './pages/ClassDashboard';
 
+const GameMaker = React.lazy(() => import('./pages/GameMaker'));
+const GameHost = React.lazy(() => import('./pages/GameHost'));
+const GameReports = React.lazy(() => import('./pages/GameReports'));
+const GamePlayer = React.lazy(() => import('./pages/GamePlayer'));
+const GameBuilder = React.lazy(() => import('./pages/GameBuilder'));
+
 const getRoleDefaultRoute = (role) => {
   if (role === 'admin') return '/admin';
   if (role === 'teacher') return '/teacher';
@@ -119,6 +125,13 @@ export default function App() {
             </Route>
 
             {/* Protected Student Routes */}
+            <Route path="/student/live/:sessionId" element={
+              <ProtectedRoute allowedRoles={['student']}>
+                <React.Suspense fallback={<p role="status">Loading live game…</p>}>
+                  <GamePlayer />
+                </React.Suspense>
+              </ProtectedRoute>
+            } />
             <Route 
               path="/student" 
               element={
@@ -164,6 +177,26 @@ export default function App() {
 
               {/* Bidirectional Exam Converter Tool */}
               <Route path="exam-converter" element={<ExamConverter />} />
+              {["game-maker/new", "game-maker/:gameId/edit"].map((path) => (
+                <Route key={path} path={path} element={
+                  <React.Suspense fallback={<p role="status">Loading quiz builder…</p>}>
+                    <GameBuilder />
+                  </React.Suspense>
+                } />
+              ))}
+              <Route path="game-maker/reports/:sessionId?" element={
+                <React.Suspense fallback={<p role="status">Loading reports…</p>}><GameReports /></React.Suspense>
+              } />
+              <Route path="game-maker/live/:sessionId" element={
+                <React.Suspense fallback={<p role="status">Loading live game…</p>}>
+                  <GameHost />
+                </React.Suspense>
+              } />
+              <Route path="game-maker" element={
+                <React.Suspense fallback={<p role="status">Loading game library…</p>}>
+                  <GameMaker />
+                </React.Suspense>
+              } />
             </Route>
 
             {/* Wildcard Fallback */}

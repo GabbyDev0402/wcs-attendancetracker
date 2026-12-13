@@ -13,6 +13,7 @@ import {
 import { toast } from "../context/FeedbackContext";
 import {
   extractFilesFromClipboardData,
+  resolveWikimediaImport,
   extractImageUrlFromText
 } from "../utils/imageSearchUtils";
 import ImageSearchModal from "./ImageSearchModal";
@@ -207,7 +208,13 @@ export default function SmartMediaPicker({
       isOpen={isSearchOpen}
       onClose={() => setIsSearchOpen(false)}
       onSelectImage={async (item) => {
-        await emitImageUrl(item.importUrl, item.suggestedName);
+        const url = await resolveWikimediaImport(item);
+        try {
+          await emitImageUrl(url, item.suggestedName);
+        } catch (error) {
+          if (url === item.thumbUrl || !/could not download/i.test(error.message)) throw error;
+          await emitImageUrl(item.thumbUrl, item.suggestedName);
+        }
       }}
     />
   );

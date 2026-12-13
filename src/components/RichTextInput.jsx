@@ -21,6 +21,9 @@ const COMPACT_TOOLBAR = [
   ["clean"]
 ];
 
+const QUIZ_FORMATS = ["bold", "italic", "underline", "strike", "script"];
+const QUIZ_TOOLBAR = [["bold", "italic", "underline", "strike"], [{ script: "sub" }, { script: "super" }], ["clean"]];
+
 const NOTEBOOK_TOOLBAR = [
   ["bold", "italic", "underline", "strike"],
   [{ color: [] }, { background: [] }],
@@ -44,7 +47,7 @@ export default function RichTextInput({
 }) {
   const modules = useMemo(
     () => ({
-      toolbar: variant === "notebook" ? NOTEBOOK_TOOLBAR : COMPACT_TOOLBAR,
+      toolbar: variant === "quiz" ? QUIZ_TOOLBAR : variant === "notebook" ? NOTEBOOK_TOOLBAR : COMPACT_TOOLBAR,
       clipboard: {
         matchVisual: false,
         matchers: [
@@ -86,9 +89,12 @@ export default function RichTextInput({
       style={{ "--rt-min-height": `${minHeight}px` }}
     >
       <ReactQuill
+        formats={variant === "quiz" ? QUIZ_FORMATS : undefined}
         theme="snow"
         value={value || ""}
-        onChange={(html) => {
+        onChange={(html, _delta, source) => {
+          // Loading another choice or distributing pasted rows must not write stale editor values back.
+          if (variant === "quiz" && source !== "user") return;
           if (onChange) onChange(html);
         }}
         modules={modules}

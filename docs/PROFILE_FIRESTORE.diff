@@ -1,0 +1,85 @@
+diff --git a/firestore.rules b/firestore.rules
+index 6d2ea49..f933caf 100644
+--- a/firestore.rules
++++ b/firestore.rules
+@@ -96,8 +96,53 @@ service cloud.firestore {
+ 
+     // 1. USERS Collection
+     match /users/{userId} {
++      function validSelfUpdate() {
++        let changed = request.resource.data.diff(resource.data).affectedKeys();
++        let next = request.resource.data;
++        return request.auth.uid == userId
++          && (changed.hasOnly(['name', 'photoURL', 'avatar', 'updatedAt'])
++            || (isTeacher() && changed.hasOnly(['name', 'photoURL', 'avatar', 'updatedAt',
++              'classroomTabOrder', 'diaryCommentTemplates', 'vocabCommentTemplates'])))
++          && (!changed.hasAny(['name']) || isNonEmptyString(next.name, 256))
++          && (!changed.hasAny(['photoURL']) || isBoundedString(next.photoURL, 500000))
++          && (!changed.hasAny(['avatar']) || isBoundedString(next.avatar, 500000))
++          && (!changed.hasAny(['updatedAt']) || isNonEmptyString(next.updatedAt, 50))
++          && (!changed.hasAny(['classroomTabOrder']) || next.classroomTabOrder is list)
++          && (!changed.hasAny(['diaryCommentTemplates']) || next.diaryCommentTemplates is map)
++          && (!changed.hasAny(['vocabCommentTemplates']) || next.vocabCommentTemplates is map);
++      }
++
++      // Teachers may add or remove their own classroom tags on a student's record.
++      function validRosterUpdate() {
++        let uid = request.auth.uid;
++        let old = resource.data;
++        let next = request.resource.data;
++        let changed = next.diff(old).affectedKeys();
++        let before = old.get('enrolledClasses', []);
++        let after = next.get('enrolledClasses', []);
++        let added = after.removeAll(before);
++        let removed = before.removeAll(after);
++        let teachers = old.get('enrolledTeachers', []);
++        return uid != userId && old.role == 'student'
++          && changed.hasOnly(['enrolledClasses', 'enrolledTeachers', 'teacherId', 'classId'])
++          && (!changed.hasAny(['teacherId']) || next.teacherId == 'unassigned')
++          && (!changed.hasAny(['classId']) || next.classId == 'unassigned')
++          && next.enrolledTeachers is list
++          && next.enrolledTeachers.removeAll([uid]) == teachers.removeAll([uid])
++          && (!changed.hasAny(['enrolledClasses']) || next.enrolledClasses is list)
++          && after.removeAll(added) == before.removeAll(removed)
++          && uid.matches('[a-zA-Z0-9_-]+')
++          && (added.size() == 0 || (added.size() == 1 && added[0] is string
++            && added[0].matches(uid + '_.+') && uid in next.enrolledTeachers))
++          && (removed.size() == 0 || removed.join('|').matches('(' + uid + '_[^|]+[|])*' + uid + '_[^|]+'));
++      }
++
+       allow read: if request.auth != null;
+-      allow write: if request.auth != null && (getRole() == 'admin' || getRole() == 'teacher' || request.auth.uid == userId);
++      allow create, delete: if isAdmin() && request.auth.uid != userId;
++      allow update: if isAuthenticated() && (
++        validSelfUpdate() || (request.auth.uid != userId &&
++          (isAdmin() || (isTeacher() && validRosterUpdate())))
++      );
+     }
+     
+     // 2. SESSIONS Collection
+@@ -190,17 +235,11 @@ service cloud.firestore {
+     }
+ 
+     // Game Maker Live Quiz
+-    // The preserved users rule lets clients modify their own role and enrollment.
+-    // Enable Game Maker only after the fields used for authorization are protected.
+-    function gameMakerAuthorizationReady() {
+-      return false;
+-    }
+-
+     function profilePath(uid) {
+       return /databases/$(database)/documents/users/$(uid);
+     }
+     function role(expected) {
+-      return gameMakerAuthorizationReady() && request.auth != null
++      return request.auth != null
+         && get(profilePath(request.auth.uid)).data.role == expected;
+     }
+     function administrator() {
+@@ -564,4 +603,4 @@ service cloud.firestore {
+       allow read, write: if false;
+     }
+   }
+-}
+\ No newline at end of file
++}
