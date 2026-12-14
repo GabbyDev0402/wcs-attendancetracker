@@ -1,0 +1,110 @@
+.classic-quiz :is(.quiz-tile, .cc-round > div.grid > div) {
+  box-shadow:
+    inset 0 2px #ffffff38,
+    0 4px 0 #090b294d;
+  background-image: linear-gradient(160deg, #ffffff0d, transparent 45%, #0001);
+  border-radius: 16px;
+}
+.classic-quiz .quiz-tile[aria-pressed="true"] {
+  outline: 3px solid white;
+  outline-offset: -3px;
+  box-shadow:
+    0 0 0 2px #818cf8,
+    0 4px 12px #0003;
+}
+.classic-quiz [role="timer"] {
+  display: inline-grid;
+  place-items: center;
+  width: 2.65em;
+  height: 2.65em;
+  border-radius: 50%;
+  border: 3px solid #2dd4bf;
+  line-height: 1;
+  font-size: 1.4rem;
+  font-weight: 800;
+}
+.classic-quiz [role="timer"][data-urgent="true"] {
+  border-color: #fb7185;
+  color: #fda4af;
+}
+.classic-check {
+  display: inline-block;
+  vertical-align: middle;
+  border-radius: 50%;
+  border: 2px solid;
+  padding: 2px;
+  margin-inline-end: 8px;
+}
+.classic-quiz .classic-podium {
+  position: relative;
+  isolation: isolate;
+  margin-top: 40px;
+}
+.classic-quiz [data-medal] {
+  --medal: #ffc648;
+  position: relative;
+  background-image: linear-gradient(color-mix(in srgb, var(--medal) 20%, transparent), transparent);
+  border-top: 3px solid var(--medal);
+  box-shadow: inset 0 4px 18px #ffffff0b;
+  align-items: center;
+}
+.classic-quiz [data-medal="2"] {
+  --medal: #bccde5;
+}
+.classic-quiz [data-medal="3"] {
+  --medal: #ee9b69;
+}
+.classic-quiz [data-medal] :is(img, span.rounded-full) {
+  outline: 3px solid var(--medal);
+  margin-block: 6px;
+}
+.classic-quiz [data-medal="1"]:before {
+  content: "♛";
+  color: #ffbf28;
+  position: absolute;
+  font-size: 38px;
+  top: -49px;
+  text-shadow: 0 1px 2px #713506;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .classic-check {
+    animation: classic-in 0.3s ease-out;
+  }
+  .classic-quiz [role="timer"][data-urgent="true"] {
+    animation: classic-clock 1s ease-in-out 5;
+  }
+  .classic-quiz .classic-podium:before {
+    content: "";
+    position: absolute;
+    inset: -25px 0 55%;
+    z-index: -1;
+    background:
+      radial-gradient(ellipse 3px 5px at 23% 20%, #2dd4bf 80%, transparent),
+      radial-gradient(ellipse 5px 3px at 77% 60%, #fbbf24 80%, transparent),
+      radial-gradient(ellipse 3px 5px at 40% 80%, #f472b6 80%, transparent);
+    background-size: 86px 73px;
+    animation: classic-fall 2.8s both;
+  }
+}
+@keyframes classic-in {
+  from {
+    transform: scale(0.5);
+  }
+  65% {
+    transform: scale(1.15);
+  }
+}
+@keyframes classic-clock {
+  50% {
+    box-shadow: 0 0 0 5px #fb718525;
+  }
+}
+@keyframes classic-fall {
+  from {
+    transform: translateY(-25%);
+  }
+  to {
+    transform: translateY(60%);
+    opacity: 0;
+  }
+}

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import { collection, doc, getDocFromServer, onSnapshot, query, where } from "firebase/firestore";
 import { db } from "../../../firebase/config";
 import { useGameClock } from "./useGameClock";
@@ -8,12 +8,16 @@ export function usePlayerSession(id, uid) {
   const [session, setSession] = useState(null);
   const [me, setMe] = useState(null);
   const [players, setPlayers] = useState([]);
+  const known = useRef(new Map());
 
   const [offline, setOffline] = useState(true);
   const [failure, setFailure] = useState("");
   const clock = useGameClock(id, uid, session, offline);
   const phase = failure || clock.expired ? null : session?.phase;
-  const podium = phase === "finished" ? session.standings.slice(0, 3).map(r => r.studentId).join("/") : "";
+  const raceIds = session?.mode==="speed_race" && phase && phase!=="lobby"
+    ? [...new Set([...session.eligiblePlayerIds,...session.standings.map(r=>r.studentId)])].join("/") : "";
+  const podium = raceIds || ((phase === "finished" || (session?.mode && phase === "leaderboard"))
+    ? session.standings.slice(0, session.mode ? 50 : 3).map(r => r.studentId).join("/") : "");
 
   useEffect(() => {
     let alive = true;
@@ -48,13 +52,17 @@ export function usePlayerSession(id, uid) {
     if (phase === "lobby") {
       // The lobby list becomes unreadable when the teacher opens a question.
       return onSnapshot(query(ref, where("state", "==", "joined")),
-        snap => setPlayers(snap.docs.map(d => d.data())), () => setPlayers([]));
+        snap => {
+          const rows=snap.docs.map(d=>d.data({serverTimestamps:"estimate"}));
+          known.current=new Map(rows.map(p=>[p.studentId,p]));
+          setPlayers(rows);
+        }, () => setPlayers([]));
     }
     if (!podium) return;
     let alive = true;
     Promise.all(podium.split("/").map(studentId =>
-      getDocFromServer(doc(ref, studentId)).then(snap => snap.data()).catch(() => null)
-    )).then(rows => { if (alive) setPlayers(rows.filter(Boolean)); });
+      known.current.get(studentId) ?? getDocFromServer(doc(ref, studentId)).then(snap => snap.data()).catch(() => null)
+    )).then(rows => { if (alive) { const list=rows.filter(Boolean); known.current=new Map(list.map(p=>[p.studentId,p])); setPlayers(list); } });
     return () => { alive = false; };
   }, [id, phase, podium]);
 

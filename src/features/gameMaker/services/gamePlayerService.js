@@ -1,5 +1,6 @@
 import { collection, doc, documentId, onSnapshot, query, runTransaction,
   serverTimestamp, Timestamp, where } from "firebase/firestore";
+import { preferredCar } from "../race/race.js";
 import { formatStudentName } from "../../../utils/helpers.js";
 
 export function enrolledTags(classes) {
@@ -33,6 +34,15 @@ export function watchClassGames(db, tags, update, fail) {
 
 const expiry = s => Timestamp.fromMillis(s.expiresAt.toMillis() + 86400000);
 
+export function saveRide(db,id,uid,vehicleId,paintId){
+  const ref=doc(db,"gameSessions",id,"players",uid);
+  return runTransaction(db,async tx=>{
+    const current=await tx.get(ref);
+    if(current.data()?.state!=="joined") throw Error("No longer joined.");
+    tx.update(ref,{vehicleId,paintId});
+  });
+}
+
 export function joinSession(db, id, uid) {
   const ref = doc(db, "gameSessions", id);
   const player = doc(ref, "players", uid);
@@ -47,6 +57,7 @@ export function joinSession(db, id, uid) {
       throw new Error("This game is only available to the enrolled class.");
     const identity = { studentId: uid, displayName: formatStudentName(profile),
       avatarUrl: profile.photoURL || profile.avatar || null, state: "joined" };
+    if (s.mode==="speed_race"&&s.phase==="lobby"&&!s.raceStartAt)Object.assign(identity,preferredCar(uid));
     tx.set(player, { ...identity, joinedAt: serverTimestamp(), expiresAt: expiry(s) });
     return identity;
   });

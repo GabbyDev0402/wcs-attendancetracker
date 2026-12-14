@@ -372,10 +372,10 @@ service cloud.firestore {
     }
 
     function validImage(image) {
-      return image == null || (exact(image, ['url', 'key', 'alt'])
-        && nonempty(image.url, 2048) && image.url.matches('https://.+')
-        && nonempty(image.key, 512) && image.key.matches('task-media/.+')
-        && text(image.alt, 240));
+      return image == null || (image.keys().hasOnly(['url', 'key', 'alt'])
+        && image.url.size() <= 2048 && image.url.matches('https://.+')
+        && image.key.size() <= 512 && image.key.matches('task-media/.+')
+        && image.alt is string && image.alt.size() <= 240);
     }
     function validChoice(q, i) {
       let image = q.get('optionImages', [null, null, null, null])[i];
@@ -419,7 +419,17 @@ service cloud.firestore {
         'classId', 'classTag', 'className', 'title', 'settings', 'status', 'phase', 'version',
         'questionCount', 'qIndex', 'activeQuestion', 'questionStartedAt', 'acceptingAnswers', 'closedAt',
         'eligiblePlayerIds', 'standings', 'result', 'accuracy', 'scoredThrough', 'createdAt',
-        'updatedAt', 'finishedAt', 'expiresAt'])
+        'updatedAt', 'finishedAt', 'expiresAt'].concat(data.get('mode','') == '' ? [] :
+          (data.mode == 'speed_race' ? ['mode','modeSettings'] : ['mode','modeSettings','teamState'])))
+        && (!('mode' in data) || (data.modeSettings.max is int && data.modeSettings.max >= 0 &&
+          ((data.mode == 'speed_race' && (exact(data.modeSettings,['max']) ||
+            (exact(data.modeSettings,['max','trackId']) && data.modeSettings.trackId in ['island','volcano']))) ||
+           (data.mode == 'team_battle' && (exact(data.modeSettings,['count','max']) ||
+             (exact(data.modeSettings,['count','max','kingdoms']) &&
+              data.modeSettings.kingdoms is list && data.modeSettings.kingdoms.size() == data.modeSettings.count &&
+              data.modeSettings.kingdoms.toSet().size() == data.modeSettings.count &&
+              data.modeSettings.kingdoms.hasOnly([0,1,2,3]))) &&
+            data.modeSettings.count in [2,3,4] && data.modeSettings.count is int && data.teamState == {}))))
         && data.schemaVersion == 1 && data.gameType == 'live_quiz'
         && nonempty(data.gameId, 128) && nonempty(data.hostId, 128)
         && data.sourceRevision is int && data.sourceRevision > 0
@@ -461,8 +471,14 @@ service cloud.firestore {
     function changedOnly(before, after, fields) {
       return after.diff(before).affectedKeys().hasOnly(fields.concat(['version', 'updatedAt']));
     }
+    function validTeams(s) {
+      return s.teamState is map && s.teamState.size() <= 50
+        && s.teamState.values().hasOnly(s.modeSettings.count == 2 ? [0,1] : (s.modeSettings.count == 3 ? [0,1,2] : [0,1,2,3]));
+    }
     function opensQuestion(before, after) {
       return before.phase in ['lobby', 'leaderboard'] && after.phase == 'question'
+        && (before.phase != 'lobby' || !('trackId' in before.get('modeSettings',{})) ||
+           request.time >= before.raceStartAt + duration.value(3,'s'))
         && after.qIndex == before.qIndex + 1 && after.questionStartedAt == request.time
         && after.qIndex is int && after.qIndex < before.questionCount
         && validPublicQuestion(after.activeQuestion, after.qIndex)
@@ -471,10 +487,28 @@ service cloud.firestore {
         && (after.settings.showQuestionsOnStudentScreens ||
           (after.activeQuestion.prompt == null && after.activeQuestion.image == null))
         && changedOnly(before, after, ['phase', 'qIndex', 'activeQuestion', 'questionStartedAt',
-          'acceptingAnswers', 'closedAt', 'result', 'eligiblePlayerIds']);
+          'acceptingAnswers', 'closedAt', 'result', 'eligiblePlayerIds','teamState'])
+        && (before.get('mode','') == 'team_battle'
+          ? (validTeams(after) && after.teamState.keys().hasAll(after.eligiblePlayerIds)
+            && after.teamState.diff(before.teamState).changedKeys().size() == 0
+            && (before.phase == 'lobby' || after.teamState.diff(before.teamState).removedKeys().size() == 0)
+            && after.teamState.diff(before.teamState).addedKeys().hasOnly(after.eligiblePlayerIds)
+            && (before.phase != 'lobby' || (after.teamState.size() == after.eligiblePlayerIds.size() && after.teamState.values().toSet().size() == before.modeSettings.count)))
+          : !('teamState' in after));
     }
     function progresses(before, after) {
-      return opensQuestion(before, after)
+      return (after.phase == 'question' && before.phase != 'question') ? opensQuestion(before,after) : (before.phase == 'question' && !before.acceptingAnswers && before.closedAt is timestamp
+          && after.phase == 'reveal' && before.scoredThrough < before.qIndex
+          && after.scoredThrough == before.qIndex && after.result != null
+          && after.scoredThrough is int && validResult(after.result, before.activeQuestion)
+          && listSize(after.standings, 50) && listSize(after.accuracy, 50)
+          && after.accuracy.size() == before.accuracy.size() + 1
+          && changedOnly(before, after, ['phase', 'result', 'scoredThrough', 'standings', 'accuracy']))
+        || (before.phase == 'lobby' && before.get('mode','') == 'speed_race'
+          && !('raceStartAt' in before) && changedOnly(before,after,['raceStartAt']) && after.raceStartAt == request.time)
+        || (before.phase == 'lobby' && before.get('mode','') == 'team_battle'
+          && changedOnly(before,after,['teamState']) && validTeams(after))
+
         || (before.phase == 'lobby' && after.phase == 'lobby'
           && after.settings.soundEnabled is bool
           && after.settings.diff(before.settings).affectedKeys().hasOnly(['soundEnabled'])
@@ -482,13 +516,6 @@ service cloud.firestore {
         || (before.phase == 'question' && after.phase == 'question' && before.acceptingAnswers
           && !after.acceptingAnswers && after.closedAt == request.time
           && changedOnly(before, after, ['acceptingAnswers', 'closedAt']))
-        || (before.phase == 'question' && !before.acceptingAnswers && before.closedAt is timestamp
-          && after.phase == 'reveal' && before.scoredThrough < before.qIndex
-          && after.scoredThrough == before.qIndex && after.result != null
-          && after.scoredThrough is int && validResult(after.result, before.activeQuestion)
-          && listSize(after.standings, 50) && listSize(after.accuracy, 50)
-          && after.accuracy.size() == before.accuracy.size() + 1
-          && changedOnly(before, after, ['phase', 'result', 'scoredThrough', 'standings', 'accuracy']))
         || (before.phase == 'reveal' && after.phase == 'leaderboard' && changedOnly(before, after, ['phase']));
     }
     function removedOwnLock(id, tag) {
@@ -536,8 +563,13 @@ service cloud.firestore {
         && data.expiresAt is timestamp && data.expiresAt >= session.expiresAt
         && data.expiresAt <= session.expiresAt + duration.value(24, 'h');
     }
+    function validCar(s, data) {
+      return s.mode == 'speed_race' && s.phase == 'lobby' && s.status == 'active' && !('raceStartAt' in s)
+        && count(data.vehicleId,7) && count(data.paintId,7);
+    }
     function validPlayer(uid, data) {
-      return exact(data, ['studentId', 'displayName', 'avatarUrl', 'state', 'joinedAt', 'expiresAt'])
+      return exact(data, ['studentId', 'displayName', 'avatarUrl', 'state', 'joinedAt', 'expiresAt']
+        .concat('vehicleId' in data ? ['vehicleId','paintId'] : []))
         && data.studentId == uid && nonempty(data.displayName, 160)
         && (data.avatarUrl == null || (nonempty(data.avatarUrl, 2048) && data.avatarUrl.matches('https://.+')))
         && data.state in ['joined', 'removed'] && data.joinedAt is timestamp && data.expiresAt is timestamp;
@@ -597,9 +629,13 @@ service cloud.firestore {
             && resource.data.state == 'joined');
         allow create: if canDiscoverSession(get(sessionPath(id)).data) && request.auth.uid == uid
           && get(sessionPath(id)).data.status == 'active' && validPlayer(uid, request.resource.data)
+          && (!('vehicleId' in request.resource.data) || validCar(get(sessionPath(id)).data,request.resource.data))
           && matchesPlayerProfile(request.resource.data)
           && request.resource.data.state == 'joined' && request.resource.data.joinedAt == request.time
           && request.resource.data.expiresAt == get(sessionPath(id)).data.expiresAt + duration.value(24, 'h');
+        allow update: if request.auth.uid == uid && resource.data.state == 'joined'
+          && canPlay(id,get(sessionPath(id)).data) && validCar(get(sessionPath(id)).data,request.resource.data)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['vehicleId','paintId']);
         allow update: if teacher(get(sessionPath(id)).data.hostId)
           && validPlayer(uid, request.resource.data)
           && resource.data.state == 'joined' && request.resource.data.state == 'removed'

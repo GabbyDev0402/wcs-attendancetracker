@@ -316,7 +316,7 @@ test("Phase 1 Firestore authorization", { skip: !loopback && "Requires a loopbac
   await t.test("student discovery, rejoin, single-tap races and late multi-select rounds", async () => {
     const multi = { ...question, id: "two", type: "multi_select", correctIndex: null, correctIndices: [0, 1] };
     const game = await saveQuiz(teacher, "teacher", null, 0,
-      { title, subject: "Science", classTags: [classTag], questions: [question, multi, { ...question, id: "third" }] }, "ready");
+      { title: "Late join planets", subject: "Science", classTags: [classTag], questions: [question, multi, { ...question, id: "third" }] }, "ready");
     const id = await launchGame(teacher, "teacher", game.id, classTag, DEFAULT_GAME_SETTINGS);
     const games = await new Promise((resolve, reject) => {
       const stop = watchClassGames(studentA, [classTag], rows => {
@@ -371,7 +371,7 @@ test("Phase 1 Firestore authorization", { skip: !loopback && "Requires a loopbac
     assert.equal(report.students.find(r => r.studentId === "studentB").percent, 50);
     assert.equal(report.rounds[1].wrong, 1);
     assert.equal(report.rounds[1].options[0].votes, 2);
-    const filters = { search: title, subject: "Science", classTag };
+    const filters = { search: "Late join planets", subject: "Science", classTag };
     const before = await fetchGames(teacher, "teacher", filters);
     const source = before.games.find(row => row.id === game.id);
     assert.ok(source);
@@ -390,8 +390,49 @@ test("Phase 1 Firestore authorization", { skip: !loopback && "Requires a loopbac
 
   await t.test("early finish scores once, shows both podiums and saves only played rounds", async () => {
     const game = await saveQuiz(teacher, "teacher", null, 0, {
-      title, subject: "Science", classTags: [classTag], questions: [question, { ...question, id: "unused" }],
+      title, subject: "Science", classTags: [classTag], questions: [question, { ...question, id: "unused",options:["","","",""], image:{url:"https://example.test/img",key:"task-media/img",alt:"test"},optionImages:Array(4).fill({url:"https://example.test/img",key:"task-media/img",alt:"test"}) }],
     }, "ready");
+    for (const mode of ["speed_race","team_battle"]) {
+      const id = await launchGame(teacher,"teacher",game.id,classTag,DEFAULT_GAME_SETTINGS,mode,2,"island",[2,3]);
+      const read = async () => ({id,...(await getDoc(doc(teacher,"gameSessions",id))).data()});
+      const act = async (action,data)=>hostAction(teacher,"teacher",await read(),action,data);
+      await joinSession(studentA,id,"studentA");
+      if(mode==="team_battle"){
+        assert.deepEqual((await read()).modeSettings.kingdoms,[2,3]);
+        await assert.rejects(act("next"),/Each team/);
+        await joinSession(studentB,id,"studentB");
+        await act("teams",{studentA:1,studentB:0});
+        const patch={version:(await read()).version+1,updatedAt:serverTimestamp()};
+        await assertFails(updateDoc(doc(studentA,"gameSessions",id),{...patch,teamState:{studentA:0,studentB:1}}));
+        await assertFails(updateDoc(doc(teacher,"gameSessions",id),{...patch,teamState:{studentA:4,studentB:1}}));
+        await assertFails(updateDoc(doc(teacher,"gameSessions",id),{...patch,mode:"speed_race"}));
+      }
+      if(mode==="speed_race"){
+        const ref=doc(studentA,"gameSessions",id,"players","studentA");
+        await assertFails(updateDoc(ref,{vehicleId:8,paintId:1}));
+        await assertFails(updateDoc(ref,{vehicleId:1,paintId:1,displayName:"Other"}));
+        await assertFails(updateDoc(doc(studentB,"gameSessions",id,"players","studentA"),{vehicleId:1,paintId:2}));
+        await updateDoc(ref,{vehicleId:7,paintId:2});
+        await act("countdown");
+        await assertFails(updateDoc(ref,{paintId:4}));
+        await assertFails(act("next"));
+        await new Promise(resolve=>setTimeout(resolve,3100));
+      }else await assertFails(updateDoc(doc(studentA,"gameSessions",id,"players","studentA"),{vehicleId:1,paintId:1}));
+      await act("next");
+      await submitAnswer(studentA,id,"studentA",await read(),[1]);
+      if(mode==="team_battle"){
+        await assertFails(updateDoc(doc(teacher,"gameSessions",id),{version:(await read()).version+1,updatedAt:serverTimestamp(),teamState:{studentA:0,studentB:1}}));
+        await act("close");
+        await act("score");
+        await act("leaders");
+        await act("next");
+      }
+      await act("endEarly");
+      const done = await read();
+      assert.equal(done.mode,mode);
+      if(mode==="speed_race") assert.ok(done.standings[0].distance>0);
+      else {assert.ok(done.accuracy[0].teamPoints[1]>0); assert.deepEqual(done.accuracy[0].teamBuild,[0,1]);}
+    }
     for (const phase of ["question", "reveal", "leaderboard"]) {
       const id = await launchGame(teacher, "teacher", game.id, classTag, DEFAULT_GAME_SETTINGS);
       const read = async db => ({ id, ...(await getDoc(doc(db, "gameSessions", id))).data() });

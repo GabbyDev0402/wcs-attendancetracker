@@ -12,8 +12,12 @@ const tracks = {
   },
 };
 
-export function startMusic(ctx, mode) {
-  const { bpm, roots, melody } = tracks[mode];
+export function startMusic(ctx, mode, game) {
+  const track = tracks[mode];
+  const race = game==="speed_race";
+  const bpm = track.bpm + (race ? 18 : game ? 6 : 0);
+  const roots = race ? [48,48,43,46,48,51,43,46] : game ? [41,48,44,46,41,44,48,43] : track.roots;
+  const melody = race ? track.melody.map((v,i)=>v&&v+(i%4===0?7:0)) : game ? [...track.melody].reverse() : track.melody;
   const bus = ctx.createGain();
   bus.connect(ctx.destination);
   const step = 30 / bpm;

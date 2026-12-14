@@ -1,3 +1,7 @@
+import { lazy, Suspense } from "react";
+const Turbo=lazy(()=>import("../features/gameMaker/race/Turbo"));
+const BattleStudent=lazy(()=>import("../features/gameMaker/components/Arcade").then(m=>({default:m.BattleStudent})));
+import "../features/gameMaker/components/classic.css";
 import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { ArrowLeft, Check, Circle, Diamond, Lock, Square, Triangle, Trophy } from "lucide-react";
@@ -42,7 +46,7 @@ function Tile({ q, i, selected, ...props }) {
   const Shape = shapes[i];
   const image = q.optionImages?.[i];
   return <button {...props} aria-pressed={selected}
-    className={`${colors[i]} relative flex min-h-24 w-full flex-col items-start gap-2 rounded-2xl p-3 text-left text-lg font-bold shadow-md transition-transform enabled:cursor-pointer enabled:hover:brightness-110 enabled:active:scale-95 focus-visible:outline-4 focus-visible:outline-cyan-300 sm:min-h-32 sm:flex-row sm:items-center sm:gap-3 sm:p-4 sm:text-xl ${selected ? "ring-4 ring-white" : ""}`}>
+    className={`${colors[i]} quiz-tile relative flex min-h-24 w-full flex-col items-start gap-2 rounded-2xl p-3 text-left text-lg font-bold shadow-md transition-transform enabled:cursor-pointer enabled:hover:brightness-110 enabled:active:scale-95 focus-visible:outline-4 focus-visible:outline-cyan-300 sm:min-h-32 sm:flex-row sm:items-center sm:gap-3 sm:p-4 sm:text-xl ${selected ? "ring-4 ring-white" : ""}`}>
     <span className="flex shrink-0 items-center gap-2 sm:flex-col sm:gap-1"><Shape aria-hidden size={22} fill="currentColor" />{"ABCD"[i]}</span>
     <div className="min-w-0 w-full space-y-2 sm:flex-1">
       {image && <img src={image.url} alt={image.alt} className="mx-auto max-h-36 rounded-lg object-contain" />}
@@ -52,7 +56,7 @@ function Tile({ q, i, selected, ...props }) {
   </button>;
 }
 
-function AnswerRound({ id, uid, session: s, offset, offline }) {
+function AnswerRound({ id, uid, session: s, offset, offline, onLock }) {
   const q = s.activeQuestion;
   const [now, setNow] = useState(Date.now);
   const [saved, setSaved] = useState(null);
@@ -67,6 +71,7 @@ function AnswerRound({ id, uid, session: s, offset, offline }) {
   const left = remainingMs(s.questionStartedAt.toMillis(), q.durationSec, now, offset);
   const closed = !s.acceptingAnswers || (offset !== null && left <= 0);
   const locked = !!saved?.length;
+  useEffect(()=>{onLock?.(locked?s.qIndex:-1)},[onLock,locked,s.qIndex]);
   const disabled = !eligible || closed || locked || busy || offline || offset === null || saved === null;
 
   useEffect(() => {
@@ -105,10 +110,16 @@ function AnswerRound({ id, uid, session: s, offset, offline }) {
     if (!multi) send(next);
   }
   if (!eligible) return <p className="text-center text-xl">You’re in! Join the next round when your teacher advances.</p>;
+  return <AnswerPanel {...{s, offset, closed, left, duration, locked, busy, saved, choices, disabled, choose, error, send}}/>;
+}
+
+export function AnswerPanel({s, offset, closed, left, duration, locked, busy, saved, choices, disabled, choose, error, send}){
+  const q=s.activeQuestion;
+  const multi=q.type==="multi_select";
   return <section className="space-y-5 text-center">
     <div className="flex items-center justify-between gap-3 font-semibold">
       <span>Question {s.qIndex + 1} of {s.questionCount}</span><span>{q.points} pts</span>
-      <span role="timer" className="text-2xl tabular-nums">{offset === null ? "…" : closed ? 0 : Math.ceil(left / 1000)}s</span>
+      <span role="timer" className="text-2xl tabular-nums" data-urgent={left<=5000}>{offset === null ? "…" : closed ? 0 : Math.ceil(left / 1000)}s</span>
     </div>
     <div className="h-2 overflow-hidden rounded-full bg-white/15"><div className={`h-full transition-all ${left <= 5000 ? "bg-rose-400" : "bg-teal-300"}`} style={{ width: closed ? 0 : left / duration * 100 + "%" }} /></div>
     <div className="font-heading text-2xl font-bold sm:text-3xl">
@@ -116,7 +127,7 @@ function AnswerRound({ id, uid, session: s, offset, offline }) {
     </div>
     {q.image && <img className="mx-auto max-h-44 rounded-xl object-contain" alt={q.image.alt} src={q.image.url} />}
     <p role="status" className="font-semibold text-teal-200">
-      {locked ? "Answer locked in" : busy ? "Submitting…" : closed ? "Time’s up. Waiting for results…" :
+      {locked ? <>{!s.mode&&<Check aria-hidden className="classic-check"/>}Answer locked in</> : busy ? "Submitting…" : closed ? "Time’s up. Waiting for results…" :
         saved === null || offset === null ? "Connecting…" : multi ? "Select all that apply, then submit." : "Tap once to submit your answer."}
     </p>
     <div className={`grid gap-4 sm:grid-cols-2 ${q.options.every(v => v.replace(/<[^>]+>/g, "").length <= 16) ? "min-[360px]:grid-cols-2" : ""}`}>
@@ -142,7 +153,7 @@ function Results({ session: s, uid, players }) {
     result.answeredIds.includes(uid) ? "Not quite" : "No answer submitted";
   return <section className="space-y-6 text-center motion-safe:animate-[host-entry_300ms_ease-out]">
     <Trophy className="mx-auto size-14 text-amber-300" />
-    <h2 aria-live="polite" className="font-heading text-3xl font-bold sm:text-5xl">{reveal ? message : final ? "Final podium" : "Standings"}</h2>
+    <h2 aria-live="polite" className="font-heading text-3xl font-bold sm:text-5xl">{reveal ? message : s.teamState ? "Personal results" : final ? "Final podium" : "Standings"}</h2>
     {reveal && participated && <>
       <p className="text-2xl font-bold text-teal-200">+{row?.lastPoints ?? 0} pts {row?.streak > 1 && ` · 🔥 ${row.streak} streak`}</p>
       <p>{keys.length > 1 ? "Correct answers" : "Correct answer"}</p>
@@ -150,12 +161,12 @@ function Results({ session: s, uid, players }) {
         {keys.map(i => <Tile key={i} q={s.activeQuestion} i={i} disabled selected />)}
       </div>
     </>}
-    {final && <div className="flex items-end justify-center gap-2">
+    {final && !s.teamState && <div className="classic-podium flex items-end justify-center gap-2">
       {[1, 0, 2].map(i => {
         const r = s.standings[i];
         if (!r) return null;
         const p = players.find(player => player.studentId === r.studentId);
-        return <div key={i} className={`flex w-1/3 flex-col items-center justify-center gap-2 rounded-t-xl p-3 motion-safe:animate-[host-entry_400ms_ease-out] ${["min-h-52 bg-amber-400/25", "min-h-44 bg-white/15", "min-h-36 bg-orange-400/25"][i]}`}>
+        return <div key={i} data-medal={i+1} className={`flex w-1/3 flex-col items-center justify-center gap-2 rounded-t-xl p-3 motion-safe:animate-[host-entry_400ms_ease-out] ${["min-h-52 bg-amber-400/25", "min-h-44 bg-white/15", "min-h-36 bg-orange-400/25"][i]}`}>
           <strong className="text-2xl">#{r.rank}</strong>{p && <Avatar player={p} />}
           <span className="max-w-full">{r.studentId === uid ? "You" : p?.displayName || "Player"}</span><strong>{r.score} pts</strong>
         </div>;
@@ -170,11 +181,17 @@ function Results({ session: s, uid, players }) {
   </section>;
 }
 
-function Player({ id, uid }) {
-  const state = usePlayerSession(id, uid);
+function Player({id,uid}) {
+  const state=usePlayerSession(id,uid);
+  return <PlayerScreen id={id} uid={uid} state={state}/>;
+}
+
+export function PlayerScreen({id,uid,state,Round=AnswerRound}) {
   const { session, me, players, offline, failure } = state;
-  return <main className="min-h-dvh bg-linear-to-b from-indigo-950 to-slate-950 px-4 py-5 text-white sm:p-8">
-    <div className="mx-auto max-w-3xl space-y-7 wrap-anywhere">
+  if(session?.mode==="speed_race"&&!failure)
+    return <Suspense fallback={<p>Opening Turbo Trails…</p>}><Turbo id={id} uid={uid} {...state} Round={AnswerRound}/></Suspense>;
+  return <main className="min-h-dvh bg-linear-to-b from-indigo-950 to-slate-950 px-4 py-5 text-white sm:p-8" data-battle={!!session?.teamState}>
+    <div className={"mx-auto wrap-anywhere "+(session?.teamState?"max-w-[1600px] space-y-3":"max-w-3xl space-y-7 classic-quiz")}>
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-white/15 pb-4">
         <Link to="/student" className="inline-flex items-center gap-2 text-sm font-semibold text-indigo-200"><ArrowLeft size={16} />Dashboard</Link>
         {session && !failure && <div className="text-right"><h1 className="font-heading text-xl font-bold">{session.title}</h1><p className="text-sm text-indigo-200">{session.className}</p></div>}
@@ -182,8 +199,8 @@ function Player({ id, uid }) {
       {failure ? <div className="space-y-4 text-center"><p role="alert">{failure}</p><button className={button} onClick={() => window.location.reload()}>Retry</button></div>
         : !session ? <p role="status">Joining your game…</p> : <>
           {offline && <p role="status" className="text-center text-amber-200">Reconnecting…</p>}
-          {session.phase === "lobby" ? <Lobby me={me} players={players} />
-            : session.phase === "question" ? <AnswerRound key={session.qIndex} id={id} uid={uid} {...state} />
+          {session.teamState?<Suspense fallback={<p>Opening Castle Clash…</p>}><BattleStudent id={id} uid={uid} {...state} Round={Round} Results={Results}/></Suspense>:session.phase === "lobby" ? <Lobby me={me} players={players} />
+            : session.phase === "question" ? <Round key={session.qIndex} id={id} uid={uid} {...state} />
             : <Results key={session.phase} session={session} uid={uid} players={players} />}
         </>}
     </div>

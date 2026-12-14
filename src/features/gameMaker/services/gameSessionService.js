@@ -2,6 +2,7 @@ import { collection, doc, getDocFromServer, getDocsFromServer, query, runTransac
   serverTimestamp, setDoc, Timestamp, where } from "firebase/firestore";
 import { GAME_LIMITS, GAME_SCHEMA_VERSION, GAME_TYPE } from "../constants.js";
 import { validateQuiz } from "../utils/gameValidation.js";
+import { modeFields, balance, scoreMode, joinOrder } from "../utils/modes.js";
 import { prepareQuestion, publicQuestion, scoreRound } from "../utils/liveQuiz.js";
 import { getGameRoster } from "./gameRosterService.js";
 
@@ -16,7 +17,7 @@ export async function clockOffset(ref, uid) {
   return snap.data().measuredAt.toMillis() - (start + Date.now()) / 2;
 }
 
-export async function launchGame(db, hostId, gameId, classTag, settings) {
+export async function launchGame(db, hostId, gameId, classTag, settings, mode = "live_quiz", count = 2, trackId = "island", kingdoms) {
   const ref = doc(collection(db, "gameSessions"));
   const lock = doc(db, "activeGames", classTag);
   const game = doc(db, "games", gameId);
@@ -50,7 +51,7 @@ export async function launchGame(db, hostId, gameId, classTag, settings) {
     const base = { hostId, classTag, title: meta.title, className: access.className, createdAt: serverTimestamp(), expiresAt };
     tx.set(lock, { ...base, sessionId: ref.id });
     tx.set(ref, {
-      ...base, gameId, schemaVersion: GAME_SCHEMA_VERSION, gameType: GAME_TYPE,
+      ...modeFields(mode, count, questions, trackId, kingdoms), ...base, gameId, schemaVersion: GAME_SCHEMA_VERSION, gameType: GAME_TYPE,
       sourceRevision: meta.revision, classId: access.classId, settings, status: "active", phase: "lobby",
       version: 1, questionCount: questions.length, qIndex: -1, activeQuestion: null, questionStartedAt: null,
       acceptingAnswers: false, closedAt: null, eligiblePlayerIds: [], standings: [], result: null,
@@ -103,10 +104,22 @@ export async function hostAction(db, hostId, session, action, studentId) {
         ? { status: "finished", phase: "finished", expiresAt: Timestamp.fromMillis(Date.now() + 29 * 24 * hour) }
         : { status: "abandoned" }) });
     }
+    if (action === "countdown" && s.mode==="speed_race" && s.phase==="lobby" && !s.raceStartAt)
+      return update({raceStartAt:serverTimestamp()});
     if (action === "sound" && s.phase === "lobby")
       return update({ settings: { ...s.settings, soundEnabled: !s.settings.soundEnabled } });
+    if (action === "teams" && s.phase === "lobby" && s.mode === "team_battle") {
+      const map = studentId;
+      if (Object.values(map).some(i=>!Number.isInteger(i)||i<0||i>=s.modeSettings.count)) throw Error("Invalid team");
+      return update({teamState:map});
+    }
     if (action === "remove" && s.phase === "lobby") {
       tx.update(doc(ref, "players", studentId), { state: "removed" });
+      if (s.teamState) {
+        const map = {...s.teamState};
+        delete map[studentId];
+        update({teamState:map});
+      }
       return;
     }
     if (action === "close" && s.phase === "question" && s.acceptingAnswers)
@@ -120,12 +133,20 @@ export async function hostAction(db, hostId, session, action, studentId) {
       if (!eligiblePlayerIds.length) throw new Error("Wait for an enrolled student to join.");
       if (new Set([...s.standings.map(r => r.studentId), ...eligiblePlayerIds]).size > GAME_LIMITS.players)
         throw new Error("A game supports up to 50 participants.");
-      return update({ phase: "question", qIndex, eligiblePlayerIds, acceptingAnswers: true, result: null,
+      const extra = {};
+      if (s.teamState) {
+        const order=joinOrder(players.map(p=>p.data()).filter(Boolean));
+        extra.teamState = balance(s,order);
+        if(!qIndex)extra.teamState=Object.fromEntries(order.map(id=>[id,extra.teamState[id]]));
+        if (!qIndex && new Set(eligiblePlayerIds.map(id=>extra.teamState[id])).size !== s.modeSettings.count)
+          throw Error("Each team needs at least one player.");
+      }
+      return update({ ...extra, phase: "question", qIndex, eligiblePlayerIds, acceptingAnswers: true, result: null,
         activeQuestion: publicQuestion(quiz.questions[qIndex], qIndex, s.settings.showQuestionsOnStudentScreens),
         questionStartedAt: serverTimestamp(), closedAt: null });
     }
     if (action === "score" && answers && s.phase === "question" && !s.acceptingAnswers && s.scoredThrough < s.qIndex)
-      return update(scoreRound(s, quiz.questions[s.qIndex], answers.docs.map(d => d.data())));
+      return update(scoreMode(s, scoreRound(s, quiz.questions[s.qIndex], answers.docs.map(d => d.data()))));
     throw new Error("This action is no longer available.");
   });
 }

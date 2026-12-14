@@ -11,6 +11,9 @@
     "test:game-maker": "node --test tests/gameMaker/*.test.mjs"
   },
   "dependencies": {
+    "@fontsource/nunito": "^5.3.1",
+    "@fontsource/racing-sans-one": "^5.3.1",
+    "@fontsource/yellowtail": "^5.3.1",
     "@tailwindcss/typography": "^0.5.20",
     "@tailwindcss/vite": "^4.3.3",
     "docx": "^9.16.2",
@@ -18,6 +21,7 @@
     "firebase": "^12.16.0",
     "lucide-react": "^1.25.0",
     "mammoth": "^1.13.1",
+    "pixi.js": "^8.23.0",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
     "react-quill-new": "^3.8.3",

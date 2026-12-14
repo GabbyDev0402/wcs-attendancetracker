@@ -1,4 +1,9 @@
-import { useState } from "react";
+import "../features/gameMaker/components/classic.css";
+import { balance,joinOrder } from "../features/gameMaker/utils/modes";
+import { lazy, Suspense } from "react";
+const Turbo=lazy(()=>import("../features/gameMaker/race/Turbo"));
+const Arcade=lazy(()=>import("../features/gameMaker/components/Arcade"));
+import { useState,useEffect } from "react";
 import { Link, useParams } from "react-router-dom";
 import { ArrowLeft, Check, Radio, Trophy, Users } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
@@ -15,13 +20,13 @@ function text(value, rich) {
   return rich ? <RichTextDisplay content={quizHtml(value)} className="[&_*]:!text-inherit" /> : value;
 }
 
-function Round({ q, result, seconds, answered, eligible, names }) {
+export function Round({ q, result, seconds, answered, eligible, names,children }) {
   const keys = result?.correctIndices ?? [result?.correctIndex];
-  return <div className={panel + " space-y-5 motion-safe:animate-[host-entry_300ms_ease-out]"}>
+  return <div className={panel + " cc-round space-y-5 motion-safe:animate-[host-entry_300ms_ease-out]"}>
     <div className="flex items-center justify-between gap-2 font-semibold">
       <span>{result ? `${result.correctCount} of ${eligible} correct` : `${answered} of ${eligible} answered`}</span>
       <span>{q.points} pts</span>
-      {!result && <span role="timer" className={`font-heading text-3xl tabular-nums ${seconds <= 5 ? "text-rose-600 dark:text-rose-300" : "text-brand-700 dark:text-brand-300"}`}>{seconds}s</span>}
+      {!result && <span role="timer" data-urgent={seconds<=5} className={`font-heading text-3xl tabular-nums ${seconds <= 5 ? "text-rose-600 dark:text-rose-300" : "text-brand-700 dark:text-brand-300"}`}>{seconds}s</span>}
     </div>
     {!result && <div className="h-2 overflow-hidden rounded-full bg-slate-500/20">
       <div className="h-full bg-brand-500 transition-all" style={{ width: seconds / q.durationSec * 100 + "%" }} />
@@ -29,6 +34,7 @@ function Round({ q, result, seconds, answered, eligible, names }) {
     <div className="text-center font-heading text-2xl font-bold sm:text-3xl">{text(q.prompt, q.richText)}</div>
     {q.type === "multi_select" && <p className="text-center font-medium">Select all that apply</p>}
     {q.image && <img className="mx-auto max-h-52 object-contain" src={q.image.url} alt={q.image.alt} />}
+    {children}
     <div className="grid gap-3 sm:grid-cols-2">
       {q.options.map((value, i) => {
         const correct = keys.includes(i);
@@ -53,7 +59,7 @@ function Round({ q, result, seconds, answered, eligible, names }) {
   </div>;
 }
 
-function Standings({ session, names }) {
+function Standings({ session, names, players }) {
   const final = session.phase === "finished";
   const rows = session.standings;
   const row = r => <li key={r.studentId} className="flex items-center gap-3 rounded-xl bg-slate-500/10 p-3 motion-safe:animate-[host-entry_300ms_ease-out_both]"
@@ -65,9 +71,9 @@ function Standings({ session, names }) {
   </li>;
   return <div className={panel + " space-y-4"}>
     <h2 className="flex items-center gap-2 font-heading text-2xl font-bold"><Trophy className="text-amber-500" />{final ? "Final podium" : "Leaderboard"}</h2>
-    {final && <div className="flex items-end justify-center gap-2 text-center">
-      {[1, 0, 2].map(i => rows[i] && <div key={i} className={`flex w-1/3 flex-col justify-center rounded-t-xl p-3 ${["min-h-44 bg-amber-400/25", "min-h-36 bg-slate-400/20", "min-h-28 bg-orange-500/20"][i]}`}>
-        <strong className="text-2xl">#{i + 1}</strong>{names.get(rows[i].studentId) || "Student"}<strong>{rows[i].score} pts</strong>
+    {final && <div className="classic-podium flex items-end justify-center gap-2 text-center">
+      {[1, 0, 2].map(i => rows[i] && <div key={i} data-medal={i+1} className={`flex w-1/3 flex-col justify-center rounded-t-xl p-3 ${["min-h-44 bg-amber-400/25", "min-h-36 bg-slate-400/20", "min-h-28 bg-orange-500/20"][i]}`}>
+        <strong className="text-2xl">#{i + 1}</strong>{!session.mode&&players.find(p=>p.studentId===rows[i].studentId)?.avatarUrl&&<img alt="" className="mx-auto size-11 rounded-full object-cover" src={players.find(p=>p.studentId===rows[i].studentId).avatarUrl}/>}{names.get(rows[i].studentId) || "Student"}<strong>{rows[i].score} pts</strong>
       </div>)}
     </div>}
     <ol className="space-y-2">{rows.slice(0, 5).map(row)}</ol>
@@ -80,7 +86,16 @@ function Standings({ session, names }) {
 }
 
 export function HostScreen({ session: s, questions, roster, players, seconds, answered, expired, offline, busy, run, error, fatal, muted, toggleMute, music, toggleMusic, volume, setVolume }) {
+  const [timer,setTimer]=useState(0);
   const [filter, setFilter] = useState("All");
+  useEffect(()=>{
+    if(!timer)return;
+    const timeout=setTimeout(()=>{
+      setTimer(timer-1);
+      if(timer===1&&s?.phase==="lobby"&&!offline)run("next");
+    },1000);
+    return ()=>clearTimeout(timeout);
+  },[timer,s?.phase,offline,run]);
   if (fatal) return <div>{back}<p role="alert">{fatal}</p><button onClick={() => window.location.reload()}>Reload</button></div>;
   if (!s) return <div>{back}<p role="status">Connecting to the live game…</p></div>;
   const active = s.status === "active" && !expired;
@@ -100,8 +115,13 @@ export function HostScreen({ session: s, questions, roster, players, seconds, an
   async function confirm(action, title, message, studentId) {
     if (await confirmDialog({ title, message, confirmText: title })) run(action, studentId);
   }
-  return <section className="mx-auto max-w-5xl space-y-5 wrap-anywhere rounded-2xl bg-slate-50 p-3 text-slate-900 dark:bg-slate-950 dark:text-white">
+  const arena=s.teamState&&<Suspense fallback={<p>Loading arena…</p>}><Arcade key={s.phase} s={s} players={players.filter(p=>p.state==="joined")} run={run}/></Suspense>;
+  const ids=s.teamState&&s.phase==="lobby"?joinOrder(players):[];
+  const lineup=ids.length?balance(s,ids):{};
+  const emptyTeam=s.teamState&&s.phase==="lobby"&&new Set(ids.map(id=>lineup[id])).size<s.modeSettings.count;
+  return <section className={"mx-auto wrap-anywhere rounded-2xl p-3 "+(s.teamState?"cc-host max-w-[1600px] space-y-2 bg-slate-950 text-white":"classic-quiz max-w-5xl space-y-5 bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-white")}>
     <div className="flex flex-wrap items-center justify-between gap-3">{back}
+      {document.fullscreenEnabled&&<button onClick={()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()}>Toggle fullscreen</button>}
       {active && <div className="flex flex-wrap items-center gap-3 text-sm">
         <button className="rounded-lg border border-slate-500/40 px-3 py-2 aria-pressed:bg-brand-500/15" onClick={toggleMusic}
           aria-pressed={music}>{music ? "♫ Music on" : "♫ Play music"}</button>
@@ -125,7 +145,9 @@ export function HostScreen({ session: s, questions, roster, players, seconds, an
     {offline && <p role="status">Reconnecting… Controls will return when connected.</p>}
     {error && <div role="alert" className="rounded-xl bg-amber-500/15 p-3">{error} <button className="underline" onClick={() => window.location.reload()}>Reload</button></div>}
     {expired || s.status === "abandoned" ? <p>This session has ended.</p> :
-      <fieldset disabled={busy || offline} className="min-w-0 space-y-5 [&_button:enabled]:cursor-pointer">
+      <fieldset disabled={busy || offline || !!timer} className="min-w-0 space-y-5 [&_button:enabled]:cursor-pointer">
+        {!["question","reveal"].includes(s.phase)&&arena}
+        {timer>0&&<div role="status" className="fixed inset-0 z-50 grid place-items-center bg-indigo-950/90 text-9xl font-black text-white">{timer}</div>}
         {s.phase === "lobby" && <div className={panel + " space-y-5 motion-safe:animate-[host-entry_300ms_ease-out]"}>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 aria-live="polite" className="flex items-center gap-2 font-heading text-xl font-bold"><Users />{joined.length} of {roster.length} joined</h2>
@@ -158,16 +180,21 @@ export function HostScreen({ session: s, questions, roster, players, seconds, an
           </ul>
         </div>}
         {["question", "reveal"].includes(s.phase) && questions[s.qIndex] && <Round key={s.phase} q={questions[s.qIndex]} result={s.result}
-          seconds={seconds} answered={answered} eligible={s.eligiblePlayerIds.length} names={names} />}
-        {["leaderboard", "finished"].includes(s.phase) && <Standings session={s} names={names} />}
-        <div className="sticky bottom-3 flex justify-end">{active ? <button className={primary} disabled={!questions.length || (s.phase === "lobby" && !joined.length)}
-          onClick={() => run(action)}>{busy ? "Updating…" : label}</button> : <Link to="/teacher/game-maker" className={primary}>Return to Game Maker</Link>}</div>
+          seconds={seconds} answered={answered} eligible={s.eligiblePlayerIds.length} names={names}>{arena}</Round>}
+        {["leaderboard", "finished"].includes(s.phase) && (s.teamState ? <details><summary>Individual results</summary><Standings session={s} names={names} players={players}/></details> : <Standings session={s} names={names} players={players}/>) }
+        <div className={(s.teamState&&["question","reveal"].includes(s.phase)?"":"sticky bottom-3 ")+"flex justify-end"}>{active ? <button className={primary} disabled={emptyTeam || !questions.length || (s.phase === "lobby" && joined.length < (s.modeSettings?.count || 1))}
+          onClick={() => {
+            if(s.mode&&s.phase==="lobby")setTimer(3);
+            else run(action);
+          }}>{busy ? "Updating…" : label}</button> : <Link to="/teacher/game-maker" className={primary}>Return to Game Maker</Link>}</div>
       </fieldset>}
   </section>;
 }
 
 function Console({ id, uid }) {
   const state = useHostSession(id, uid);
+  if(state.session?.mode==="speed_race"&&!state.fatal&&!state.expired&&state.session.status!=="abandoned")
+    return <Suspense fallback={<p>Opening Turbo Trails…</p>}><Turbo id={id} {...state} host Round={Round}/></Suspense>;
   return <HostScreen {...state} />;
 }
 

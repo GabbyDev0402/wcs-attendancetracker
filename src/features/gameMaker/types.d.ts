@@ -80,6 +80,8 @@ export interface PublicQuestion {
 }
 
 export interface GamePlayer {
+  vehicleId?: number;
+  paintId?: number;
   studentId: string;
   displayName: string;
   avatarUrl: string | null;
@@ -99,6 +101,10 @@ export interface ScoreRow {
   totalResponseMs: number;
   rank: number;
   lastPoints: number;
+  distance?: number;
+  previousRank?: number;
+  firstRank?: number;
+  bestStreak?: number;
 }
 
 export interface QuestionResult {
@@ -114,6 +120,8 @@ export interface QuestionResult {
 }
 
 export interface AccuracySummary {
+  teamPoints?: number[];
+  teamBuild?: number[];
   distribution?: number[];
   index: number;
   correctCount: number;
@@ -121,7 +129,12 @@ export interface AccuracySummary {
   eligibleCount: number;
 }
 
+export type PlayMode = "live_quiz" | "speed_race" | "team_battle";
 export interface GameSession {
+  mode?: PlayMode;
+  modeSettings?: { max: number; count?: 2 | 3 | 4; kingdoms?: number[]; trackId?: "island" | "volcano" };
+  raceStartAt?: Timestamp;
+  teamState?: Record<string, number>;
   schemaVersion: 1;
   gameType: GameType;
   gameId: string;

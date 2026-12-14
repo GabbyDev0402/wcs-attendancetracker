@@ -94,6 +94,6 @@ export function useHostSession(id, uid) {
     if (action) run(action);
   }, [offline, expired, offset, busy, fatal, failedVersion, session, seconds, run]);
 
-  return { ...sound, session, questions, players, roster, seconds, expired, run, busy, error, fatal, offline,
+  return { ...sound, offset, session, questions, players, roster, seconds, expired, run, busy, error, fatal, offline,
     answered: answers?.index === index ? answers.count : 0 };
 }

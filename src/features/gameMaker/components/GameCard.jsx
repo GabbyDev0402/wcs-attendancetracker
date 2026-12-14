@@ -14,7 +14,7 @@ export default function GameCard({ game, classNames, busy, onAction }) {
     <article className="flex flex-col gap-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
       <div className="flex items-center gap-2">
         <Gamepad2 className="size-5 text-brand-600 dark:text-brand-300" />
-        <span className="text-xs font-semibold">Live Quiz</span>
+        <span className="text-xs font-semibold">Quiz</span>
         <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${ready ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : "bg-slate-500/10 text-slate-600 dark:text-slate-300"}`}>
           {ready ? "Ready" : "Draft"}
         </span>

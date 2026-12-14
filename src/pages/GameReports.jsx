@@ -6,6 +6,7 @@ import { quizHtml } from "../features/gameMaker/utils/quizChoices";
 import { useAuth } from "../context/AuthContext";
 import { db } from "../firebase/config";
 import { accuracy, loadReport, reportPage, reviewMistakes } from "../features/gameMaker/services/gameReportService";
+import { modeName,teamTable } from "../features/gameMaker/utils/modes";
 import { downloadReport } from "../features/gameMaker/utils/reportExport";
 
 const base = "/teacher/game-maker/reports";
@@ -69,7 +70,7 @@ function History({ uid }) {
       {rows.map(s => <Link key={s.id} to={base + "/" + s.id} className={card + " flex items-center gap-3 hover:border-brand-400"}>
         <div className="min-w-0 flex-1"><h2 className="font-bold">{s.title}</h2>
           <p className="text-sm text-slate-500 dark:text-slate-400">{s.className} · {date(s)}</p>
-          <p className="text-xs">{s.standings.length} players · {s.accuracy.length} of {s.questionCount} questions played</p>
+          <p className="text-xs">{modeName(s)} · {s.standings.length} players · {s.accuracy.length} of {s.questionCount} questions played</p>
         </div>
         <strong className="text-xl">{percent(accuracy(s.accuracy))}</strong><ChevronRight size={18} />
       </Link>)}
@@ -169,7 +170,7 @@ function Detail({ uid, id }) {
     {error && <p role="alert">{error}</p>}
     <div ref={sheet} className="space-y-5">
       <div className={card}>
-        <h1 className="font-heading text-2xl font-bold">{s.title}</h1>
+        <h1 className="font-heading text-2xl font-bold">{s.title} · {modeName(s)}</h1>
         <p className="text-sm text-slate-500 dark:text-slate-400">{s.className} · {date(s)}</p>
         <div className="my-4 flex flex-wrap gap-5 text-lg font-bold">
           <span className="text-teal-700 dark:text-teal-300">{percent(accuracy(rounds))} accuracy</span>
@@ -178,13 +179,18 @@ function Detail({ uid, id }) {
         <p><strong>Most incorrect submissions · </strong>{missed.length ? missed.filter(a => a.wrong === missed[0].wrong).map(a => "Q" + (a.index + 1)).join(", ") + " (" + missed[0].wrong + " wrong)" : "None"}</p>
         <p className="mt-2"><strong>Check in below 60% · </strong>{focus.map(r => r.name).join(", ") || (legacy ? "Insufficient data" : "None")}</p>
       </div>
+      {s.teamState&&<section className={card}><h2 className="text-xl font-bold">Team results</h2>
+        {teamTable(s).map(t=><article key={t.name} className="my-3">
+          <strong>#{t.rank} {t.name} · {t.score} pts · {Math.round(t.accuracy*100)}% correct</strong>
+          <p>{t.members.map(m=>students.find(r=>r.studentId===m.studentId)?.name).join(", ")} · Top contributor listed first</p>
+        </article>)}</section>}
       <section className={card}>
         <h2 className="font-heading text-xl font-bold">Student results</h2>
         <p className="my-2 text-sm">Accuracy includes skipped questions and excludes rounds before joining. Average time uses submitted answers only. A dash means no data.</p>
         <div className="overflow-x-auto"><table className="w-full text-left text-sm tabular-nums [&_td]:p-2 [&_th]:p-2">
           <thead><tr>{["Rank", "Student", "Points", "Correct / eligible", "Answered", "Accuracy", "Avg time"].map(h => <th key={h}>{h}</th>)}</tr></thead>
           <tbody>{students.map(r => <tr className="border-t border-slate-400/25" key={r.studentId}>
-            <td>{r.rank}</td><td className="font-semibold">{r.name}</td><td>{r.score}</td>
+            <td>{r.rank}</td><td className="font-semibold">{r.name}{r.distance!=null&&" · "+Math.round(100*r.distance)+"% track"}</td><td>{r.score}</td>
             <td>{r.correctCount} / {r.attempts ?? "—"}</td><td>{r.responses ?? "—"}</td><td>{percent(r.percent)}</td>
             <td>{r.seconds == null ? "—" : r.seconds + "s"}</td>
           </tr>)}</tbody>
