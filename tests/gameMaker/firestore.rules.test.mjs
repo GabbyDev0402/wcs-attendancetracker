@@ -180,6 +180,20 @@ test("Phase 1 Firestore authorization", { skip: !loopback && "Requires a loopbac
     await assertFails(updateDoc(doc(studentA, "users", "studentA"), { role: "admin" }));
   });
 
+  await t.test("automatic faculty sync backfills, skips unchanged records and revokes stale classes", async () => {
+    const ref = doc(admin, "users", "otherTeacher");
+    const access = doc(admin, "gameClassAccess", "otherTeacher_" + classId);
+    await updateDoc(ref, { assignments });
+    assert.equal((await reconcileAllTeachers(admin, adminUser)).changed, 1);
+    const first = (await getDoc(access)).data();
+    assert.equal(first.enabled, true);
+    assert.equal((await reconcileAllTeachers(admin, adminUser)).changed, 0);
+    assert.deepEqual((await getDoc(access)).data().updatedAt, first.updatedAt);
+    await updateDoc(ref, { assignments: [] });
+    assert.equal((await reconcileAllTeachers(admin, adminUser)).changed, 1);
+    assert.equal((await getDoc(access)).data().enabled, false);
+  });
+
   await t.test("library reads and atomic revisions are restricted to their teacher owner", async () => {
     await assertFails(saveGame(otherTeacher, "teacher"));
     await assertSucceeds(saveGame(teacher, "teacher"));
@@ -371,6 +385,35 @@ test("Phase 1 Firestore authorization", { skip: !loopback && "Requires a loopbac
     assert.equal(copy.state, "draft");
     assert.deepEqual(copy.quiz.questions.at(-1), multi);
     await assertSucceeds(getDoc(doc(ref(studentA), "players", "studentB")));
+  });
+
+  await t.test("early finish scores once, shows both podiums and saves only played rounds", async () => {
+    const game = await saveQuiz(teacher, "teacher", null, 0, {
+      title, subject: "Science", classTags: [classTag], questions: [question, { ...question, id: "unused" }],
+    }, "ready");
+    for (const phase of ["question", "reveal", "leaderboard"]) {
+      const id = await launchGame(teacher, "teacher", game.id, classTag, DEFAULT_GAME_SETTINGS);
+      const read = async db => ({ id, ...(await getDoc(doc(db, "gameSessions", id))).data() });
+      const act = async action => hostAction(teacher, "teacher", await read(teacher), action);
+      await joinSession(studentA, id, "studentA");
+      await act("next");
+      const open = await read(studentA);
+      if (phase !== "leaderboard") await submitAnswer(studentA, id, "studentA", open, [1]);
+      if (phase !== "question") {
+        await act("close");
+        await act("score");
+        if (phase === "leaderboard") await act("leaders");
+      }
+      await act("endEarly");
+      await hostAction(teacher, "teacher", open, "endEarly");
+      assert.equal((await read(studentA)).phase, "finished");
+      assert.equal((await read(teacher)).status, "finished");
+      assert.equal((await getDoc(lockRef(teacher))).exists(), false);
+      const report = await loadReport(teacher, "teacher", id);
+      assert.equal(report.rounds.length, 1);
+      assert.equal(report.students[0].attempts, 1);
+      assert.equal(report.students[0].correctCount, phase === "leaderboard" ? 0 : 1);
+    }
   });
 
   await t.test("returning to the library sees a deletion from another browser", async () => {

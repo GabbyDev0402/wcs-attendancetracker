@@ -164,7 +164,7 @@ function Results({ session: s, uid, players }) {
     {row ? <div className="space-y-2 rounded-2xl bg-white/10 p-5">
       <p className="text-xl font-bold">Rank #{row.rank} · {row.score.toLocaleString()} pts</p>
       {above ? <p>{above.score - row.score} points behind #{above.rank}</p> : <p>You’re in first place!</p>}
-      {final && <p>{row.correctCount} of {s.questionCount} correct</p>}
+      {final && <p>{row.correctCount} of {row.attempts ?? s.accuracy.length} correct</p>}
     </div> : <p>{final ? "You didn’t play a round." : "Your rank will appear after your first round."}</p>}
     {final && <Link to="/student" className={button}>Back to dashboard</Link>}
   </section>;

@@ -3,25 +3,37 @@ import {
 } from "firebase/firestore";
 import { getAssignedGameClasses } from "../utils/classIdentity.js";
 
-// Enable after merging and verifying the rules against the portal's deployed configuration.
-export const isGameClassAccessSyncEnabled = import.meta.env?.VITE_GAME_MAKER_ACCESS_SYNC === "true";
-
-export async function reconcileAllTeachers(db, admin, progress = () => {}) {
+export async function reconcileAllTeachers(db, admin) {
   if (admin?.role !== "admin" || !admin.id) throw new Error("Administrator access is required.");
-  const teachers = await getDocsFromServer(query(collection(db, "users"), where("role", "==", "teacher")));
+  const [teachers, records] = await Promise.all([
+    getDocsFromServer(query(collection(db, "users"), where("role", "==", "teacher"))),
+    getDocsFromServer(collection(db, "gameClassAccess")),
+  ]);
+  const byTeacher = new Map();
+  for (const record of records.docs) {
+    const data = record.data();
+    if (!byTeacher.has(data.teacherId)) byTeacher.set(data.teacherId, new Map());
+    byTeacher.get(data.teacherId).set(record.id, data);
+  }
   const result = { total: teachers.size, completed: 0, changed: 0, duplicates: [], failed: [] };
-  progress({ ...result });
   for (const teacher of teachers.docs) {
     const label = teacher.data().name || teacher.id;
     try {
-      const { changed, ambiguous } = await reconcileGameClassAccess(db, admin, teacher.id);
-      result.changed += changed;
-      if (ambiguous) result.duplicates = [...result.duplicates, label];
+      const desired = getAssignedGameClasses(teacher.id, teacher.data().assignments);
+      const existing = byTeacher.get(teacher.id) ?? new Map();
+      const tags = new Set(desired.map(item => item.classTag));
+      const mismatch = desired.some(item => Object.entries(item).some(([key, value]) =>
+        existing.get(item.classTag)?.[key] !== value));
+      if (mismatch || [...existing].some(([tag, data]) => data.enabled && !tags.has(tag))) {
+        // Re-read inside the transaction so a concurrent assignment edit wins.
+        const { changed } = await reconcileGameClassAccess(db, admin, teacher.id);
+        result.changed += changed;
+      }
+      if (desired.some(item => !item.enabled)) result.duplicates.push(label);
     } catch (error) {
       result.failed = [...result.failed, label + " (" + (error.code || error.message) + ")"];
     }
     result.completed++;
-    progress({ ...result });
   }
   return result;
 }

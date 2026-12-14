@@ -79,7 +79,7 @@ function Standings({ session, names }) {
   </div>;
 }
 
-export function HostScreen({ session: s, questions, roster, players, seconds, answered, expired, offline, busy, run, error, fatal, muted, toggleMute }) {
+export function HostScreen({ session: s, questions, roster, players, seconds, answered, expired, offline, busy, run, error, fatal, muted, toggleMute, music, toggleMusic, volume, setVolume }) {
   const [filter, setFilter] = useState("All");
   if (fatal) return <div>{back}<p role="alert">{fatal}</p><button onClick={() => window.location.reload()}>Reload</button></div>;
   if (!s) return <div>{back}<p role="status">Connecting to the live game…</p></div>;
@@ -101,12 +101,20 @@ export function HostScreen({ session: s, questions, roster, players, seconds, an
     if (await confirmDialog({ title, message, confirmText: title })) run(action, studentId);
   }
   return <section className="mx-auto max-w-5xl space-y-5 wrap-anywhere rounded-2xl bg-slate-50 p-3 text-slate-900 dark:bg-slate-950 dark:text-white">
-    <div className="flex items-center justify-between">{back}
-      {active && s.phase !== "lobby" && s.settings.soundEnabled &&
-        <button className="ml-auto mr-4 rounded-lg border border-slate-500/40 px-3 py-2 text-sm" onClick={toggleMute}
-          aria-pressed={muted}>{muted ? "Unmute" : "Mute"}</button>}
+    <div className="flex flex-wrap items-center justify-between gap-3">{back}
+      {active && <div className="flex flex-wrap items-center gap-3 text-sm">
+        <button className="rounded-lg border border-slate-500/40 px-3 py-2 aria-pressed:bg-brand-500/15" onClick={toggleMusic}
+          aria-pressed={music}>{music ? "♫ Music on" : "♫ Play music"}</button>
+        {music && <input aria-label="Music volume" type="range" className="w-24 accent-brand-500" value={volume}
+          onChange={e => setVolume(Number(e.target.value))} />}
+        {(music || s.settings.soundEnabled || muted) && <button onClick={toggleMute}
+          aria-pressed={muted}>{muted ? "Unmute" : "Mute all"}</button>}
+      </div>}
       {active && <button disabled={busy || offline} className="text-sm font-semibold text-red-600 dark:text-red-300"
-        onClick={() => confirm("abandon", "End session", "Close this game for the entire class without a final podium?")}>End session</button>}
+        onClick={() => s.phase === "lobby"
+          ? confirm("abandon", "Cancel lobby", "No questions have started. Close the lobby without a report?")
+          : confirm("endEarly", "End session", "Stop accepting answers, save results through this question and show the final podium? Unplayed questions won’t count.")}>
+        {s.phase === "lobby" ? "Cancel lobby" : "End session"}</button>}
     </div>
     <header className="flex flex-wrap items-center justify-between gap-3">
       <div><h1 className="font-heading text-2xl font-bold">{s.title}</h1><p>{s.className} · {s.questionCount} {s.questionCount === 1 ? "question" : "questions"}</p></div>
@@ -121,7 +129,7 @@ export function HostScreen({ session: s, questions, roster, players, seconds, an
         {s.phase === "lobby" && <div className={panel + " space-y-5 motion-safe:animate-[host-entry_300ms_ease-out]"}>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 aria-live="polite" className="flex items-center gap-2 font-heading text-xl font-bold"><Users />{joined.length} of {roster.length} joined</h2>
-            <button aria-pressed={s.settings.soundEnabled} onClick={() => run("sound")} className="rounded-lg border border-slate-500/40 px-3 py-2 text-sm">Sound {s.settings.soundEnabled ? "on" : "off"}</button>
+            <button aria-pressed={s.settings.soundEnabled} onClick={() => run("sound")} className="rounded-lg border border-slate-500/40 px-3 py-2 text-sm">Sound effects {s.settings.soundEnabled ? "on" : "off"}</button>
           </div>
           <div className="h-2 overflow-hidden rounded-full bg-slate-500/20">
             <div className="h-full rounded-full bg-teal-500 motion-safe:transition-all" style={{ width: joined.length / Math.max(1, roster.length) * 100 + "%" }} />

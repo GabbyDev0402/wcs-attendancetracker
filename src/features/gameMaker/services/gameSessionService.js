@@ -30,9 +30,9 @@ export async function launchGame(db, hostId, gameId, classTag, settings) {
       }
     }
     const access = await read(doc(db, "gameClassAccess", classTag),
-      "Class access is missing or unreadable. Ask an administrator to run Reconcile Game Maker access for this teacher.");
+      "Class access is unavailable. Assignments sync automatically when an administrator opens the dashboard.");
     if (!access?.enabled || access.teacherId !== hostId || classTag !== hostId + "_" + access.classId)
-      throw new Error("Class access is disabled or out of sync. Check for duplicate assignments and reconcile Game Maker access.");
+      throw new Error("Class access is disabled or out of sync. Check for duplicate assignments.");
     const existing = await read(lock, "Class access verified. Firestore blocked the active game lookup. Check the published activeGames rules.");
     if (existing && existing.expiresAt.toMillis() > Date.now()) {
       throw new Error("This class already has a live game. Resume it from the library.");
@@ -66,6 +66,25 @@ export async function launchGame(db, hostId, gameId, classTag, settings) {
 
 export async function hostAction(db, hostId, session, action, studentId) {
   const ref = doc(db, "gameSessions", session.id);
+  if (action === "endEarly") {
+    // Re-read after each acknowledged transition. A timer or another host tab
+    // may have closed/scored this round while the confirmation was open.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const current = (await getDocFromServer(ref)).data();
+      if (current?.hostId !== hostId || current.qIndex !== session.qIndex || current.qIndex < 0)
+        throw new Error("The round changed. Check the current question before ending the game.");
+      if (current.status === "finished") return;
+      if (current.status !== "active") throw new Error("This session has ended.");
+      const step = current.phase === "question" ? (current.acceptingAnswers ? "close" : "score") : "finish";
+      try {
+        await hostAction(db, hostId, { ...current, id: ref.id }, step);
+        if (step === "finish") return;
+      } catch (err) {
+        if (err.code !== "stale-session") throw err;
+      }
+    }
+    throw new Error("The session changed. Please retry ending the game.");
+  }
   let roster, answers;
   if (action === "next") roster = await getGameRoster(db, hostId, session.classTag);
   // Only read the final answer set after the server has acknowledged closing.
@@ -75,9 +94,9 @@ export async function hostAction(db, hostId, session, action, studentId) {
   return runTransaction(db, async tx => {
     const s = (await tx.get(ref)).data();
     if (s?.hostId !== hostId || s.status !== "active" || s.version !== session.version)
-      throw new Error("Session changed. Check the current host screen.");
+      throw Object.assign(new Error("Session changed. Check the current host screen."), { code: "stale-session" });
     const update = patch => tx.update(ref, { ...patch, version: s.version + 1, updatedAt: serverTimestamp() });
-    if (action === "abandon" || (action === "finish" && s.phase === "leaderboard" && s.qIndex === s.questionCount - 1)) {
+    if (action === "abandon" || (action === "finish" && ["reveal", "leaderboard"].includes(s.phase) && s.scoredThrough === s.qIndex)) {
       const lock = doc(db, "activeGames", s.classTag);
       if ((await tx.get(lock)).data()?.sessionId === ref.id) tx.delete(lock);
       return update({ acceptingAnswers: false, finishedAt: serverTimestamp(), ...(action === "finish"

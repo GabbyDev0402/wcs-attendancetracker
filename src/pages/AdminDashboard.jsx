@@ -6,7 +6,6 @@ import { sendPasswordResetEmail } from "firebase/auth";
 import { useAuth } from "../context/AuthContext";
 import { toast, confirmDialog } from "../context/FeedbackContext";
 import {
-  isGameClassAccessSyncEnabled,
   reconcileAllTeachers,
   reconcileGameClassAccess,
 } from "../features/gameMaker/services/gameClassAccessService";
@@ -1169,8 +1168,33 @@ export default function AdminDashboard() {
   const [editAssignments, setEditAssignments] = useState([]);
   const [editError, setEditError] = useState("");
   const [editSuccess, setEditSuccess] = useState(false);
-  const [reconcilingGameTeacher, setReconcilingGameTeacher] = useState(null);
-  const [syncSummary, setSyncSummary] = useState(null);
+  // The admin session owns access maintenance. Never grant teachers write access.
+  useEffect(() => {
+    if (user?.role !== "admin" || !user.id) return;
+    let cancelled = false;
+    let running = false;
+    const sync = async () => {
+      if (running || cancelled) return;
+      running = true;
+      try {
+        const result = await reconcileAllTeachers(db, { id: user.id, role: user.role });
+        if (cancelled) return;
+        if (result.failed.length) toast.warning("Class access sync failed for " + result.failed.join(", "));
+        else if (result.changed) toast.success(`Game Maker access synced for ${result.total} teachers. Updated ${result.changed} class records.`);
+      } catch (error) {
+        if (!cancelled) toast.warning("Class access sync failed. " + error.message);
+      } finally {
+        running = false;
+      }
+    };
+    const timer = setTimeout(sync, 0);
+    window.addEventListener("online", sync);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      window.removeEventListener("online", sync);
+    };
+  }, [user?.id, user?.role]);
   const [isEditLoading, setIsEditLoading] = useState(false);
 
   // Reassign Student Modal Form State (Bulk Checkbox Enrollment)
@@ -1745,12 +1769,10 @@ export default function AdminDashboard() {
       };
 
       const teacherId = await provisionUserSecondary(email, password, profileData);
-      if (isGameClassAccessSyncEnabled) {
-        try {
-          await reconcileGameClassAccess(db, user, teacherId);
-        } catch (error) {
-          toast.warning(`Teacher created. Game Maker access could not be synced. Use Reconcile Game Maker access to retry. ${error.message}`);
-        }
+      try {
+        await reconcileGameClassAccess(db, user, teacherId);
+      } catch (error) {
+        toast.warning("Teacher created. Class access will retry on the next admin visit. " + error.message);
       }
 
       setSuccess(true);
@@ -1803,7 +1825,6 @@ export default function AdminDashboard() {
     setIsEditLoading(true);
 
     try {
-      const teacherRef = doc(db, "users", editingTeacher.id);
       const savedAssignments = editAssignments.map(a => ({
           grade: a.grade || a.gradeLevel || "Grade 1",
           gradeLevel: a.grade || a.gradeLevel || "Grade 1",
@@ -1812,12 +1833,8 @@ export default function AdminDashboard() {
           endTime: a.endTime || "10:00",
           daysOfWeek: a.daysOfWeek || ["Monday", "Wednesday", "Friday"]
       }));
-      if (isGameClassAccessSyncEnabled) {
-        const { ambiguous } = await reconcileGameClassAccess(db, user, editingTeacher.id, savedAssignments);
-        if (ambiguous) toast.warning("Classes with duplicate grade and subject are unavailable in Game Maker.");
-      } else {
-        await updateDoc(teacherRef, { assignments: savedAssignments });
-      }
+      const { ambiguous } = await reconcileGameClassAccess(db, user, editingTeacher.id, savedAssignments);
+      if (ambiguous) toast.warning("Classes with duplicate grade and subject are unavailable in Game Maker.");
 
       setEditSuccess(true);
       invalidateTeachersCache();
@@ -1833,45 +1850,6 @@ export default function AdminDashboard() {
     } catch (err) {
       setIsEditLoading(false);
       setEditError(err.message || "Failed to save updated assignments.");
-    }
-  };
-
-  const handleSyncFaculty = async () => {
-    if (user?.role !== "admin" || reconcilingGameTeacher || !isGameClassAccessSyncEnabled) return;
-    if (!await confirmDialog({
-      title: "Reconcile all teachers?",
-      message: "Sync every teacher, including those hidden by search. Removed or duplicate assignments lose hosting access and any affected live games will end. Keep this tab open until the sync finishes.",
-      confirmText: "Reconcile all teachers",
-    })) return;
-    setReconcilingGameTeacher("all");
-    setSyncSummary(null);
-    try {
-      await reconcileAllTeachers(db, user, setSyncSummary);
-    } catch (error) {
-      toast.error("Could not load teachers. " + error.message);
-    } finally {
-      setReconcilingGameTeacher(null);
-    }
-  };
-
-  const handleReconcileGameAccess = async (teacherId) => {
-    if (user?.role !== "admin" || reconcilingGameTeacher) return;
-    if (!isGameClassAccessSyncEnabled) {
-      toast.info("Game Maker sync is off until the Firebase access rules are configured.");
-      return;
-    }
-    setReconcilingGameTeacher(teacherId);
-    try {
-      const { ambiguous } = await reconcileGameClassAccess(db, user, teacherId);
-      if (ambiguous) {
-        toast.warning("Game Maker access synced. Classes with duplicate grade and subject are unavailable.");
-      } else {
-        toast.success("Game Maker access is up to date.");
-      }
-    } catch (error) {
-      toast.error(`Game Maker access could not be synced. ${error.message}`);
-    } finally {
-      setReconcilingGameTeacher(null);
     }
   };
 
@@ -3572,19 +3550,6 @@ export default function AdminDashboard() {
                 </div>
               </div>
 
-              {isGameClassAccessSyncEnabled && user?.role === "admin" && <div className="flex flex-wrap items-center gap-3 border-b border-slate-200 px-6 py-3 text-xs dark:border-slate-800">
-                <strong>Game Maker access</strong>
-                <button disabled={!!reconcilingGameTeacher} onClick={handleSyncFaculty}
-                  className="inline-flex items-center gap-2 rounded-lg bg-brand-600 px-3 py-2 font-semibold text-white enabled:cursor-pointer disabled:opacity-50">
-                  <RefreshCw className={`size-4 ${reconcilingGameTeacher === "all" ? "animate-spin" : ""}`} />
-                  {reconcilingGameTeacher === "all" ? "Reconciling…" : "Reconcile All Teachers"}
-                </button>
-                {syncSummary && <div role="status" className="space-y-1">
-                  <p>{syncSummary.completed}/{syncSummary.total} teachers processed · {syncSummary.changed} class records updated · {syncSummary.failed.length} failed</p>
-                  {!!syncSummary.duplicates.length && <p>Duplicate assignments to review — {syncSummary.duplicates.join(", ")}</p>}
-                  {!!syncSummary.failed.length && <p className="text-red-600 dark:text-red-300">Retry individually — {syncSummary.failed.join(", ")}</p>}
-                </div>}
-              </div>}
               {isLoadingTeachers && !hasLoadedTeachers ? (
                 <div className="py-16 flex flex-col items-center justify-center gap-2 text-slate-400 dark:text-slate-500 text-xs font-medium">
                   <RefreshCw className="h-5 w-5 animate-spin text-brand-500" />
@@ -3755,19 +3720,6 @@ export default function AdminDashboard() {
                                     </button>
                                   </AdminTooltip>
 
-                                  {user?.role === "admin" && (
-                                    <AdminTooltip label="Reconcile Game Maker access" align="right" position={tooltipPos}>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleReconcileGameAccess(teacher.id)}
-                                        aria-label="Reconcile Game Maker access"
-                                        disabled={reconcilingGameTeacher !== null}
-                                        className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-brand-600 dark:hover:text-brand-400 disabled:opacity-50 cursor-pointer"
-                                      >
-                                        <RefreshCw className={`h-3.5 w-3.5 ${reconcilingGameTeacher === teacher.id ? "animate-spin" : ""}`} />
-                                      </button>
-                                    </AdminTooltip>
-                                  )}
                                   <AdminTooltip label="Delete Teacher" align="right" position={tooltipPos}>
                                     <button
                                       type="button"

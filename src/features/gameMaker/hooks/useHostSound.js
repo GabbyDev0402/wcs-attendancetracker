@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { soundCue } from "../utils/sessionTiming";
+import { startMusic } from "../utils/quizMusic";
 
 const notes = {
   start: [440, 660],
@@ -29,9 +30,17 @@ export function useHostSound(session, seconds, paused) {
   const audio = useRef(null);
   const last = useRef(null);
   const [muted, setMuted] = useState(false);
-  const enabled = session?.settings.soundEnabled;
+  const [music, setMusic] = useState(false);
+  const [volume, setVolume] = useState(40);
+  const track = useRef(null);
+  const [hidden, setHidden] = useState(document.hidden);
   useEffect(() => {
-    if (!enabled || !window.AudioContext) return;
+    const update = () => setHidden(document.hidden);
+    document.addEventListener("visibilitychange", update);
+    return () => document.removeEventListener("visibilitychange", update);
+  }, []);
+  useEffect(() => {
+    if (!window.AudioContext) return;
     // Browsers allow playback after a host gesture, including after a refresh.
     const unlock = () => {
       try {
@@ -47,7 +56,19 @@ export function useHostSound(session, seconds, paused) {
       audio.current?.close().catch(() => {});
       audio.current = null;
     };
-  }, [enabled]);
+  }, []);
+
+  const mode = !music || muted || paused || hidden || session?.status !== "active" ? null :
+    session.phase === "lobby" ? "lobby" : session.phase === "question" && session.acceptingAnswers && seconds > 0 ? "round" : null;
+  useEffect(() => {
+    if (!mode || !audio.current) return;
+    track.current = startMusic(audio.current, mode);
+    return () => { track.current?.stop(); track.current = null; };
+  }, [mode]);
+  const duck = mode === "round" && seconds <= 3;
+  useEffect(() => {
+    track.current?.volume(volume / 100 * (duck ? 0.25 : 1));
+  }, [mode, volume, duck]);
 
   useEffect(() => {
     if (!session) return;
@@ -59,5 +80,6 @@ export function useHostSound(session, seconds, paused) {
         audio.current?.state !== "running") return;
     play(audio.current, cue);
   }, [session, seconds, paused, muted]);
-  return { muted, toggleMute: () => setMuted(value => !value) };
+  return { muted, toggleMute: () => setMuted(value => !value), music, volume, setVolume,
+    toggleMusic: () => setMusic(value => !value) };
 }

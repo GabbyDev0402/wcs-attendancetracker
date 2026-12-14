@@ -49,8 +49,8 @@ export default function HostSetup({ game, classes, hostId, close }) {
       const data = snapshot.docs.find(d => d.id === tag)?.data();
       const verified = data?.enabled && data.teacherId === hostId && hostId + "_" + data.classId === tag;
       setAccess({ tag, verified, message: verified ? "Class access verified" :
-        data ? "Class access is disabled. Check for duplicate assignments and reconcile Game Maker access." :
-          "This class hasn’t synced. In Admin → Teachers, click Reconcile Game Maker access beside your name." });
+        data ? "Class access is disabled. Ask your administrator to check for duplicate assignments." :
+          "Class access is pending. It syncs automatically when an administrator opens the dashboard." });
     }, err => {
       setAccess({ tag, verified: false, message: err.code === "permission-denied"
         ? "Firestore denied access to your teacher’s class records. Check the published gameClassAccess rules and teacher account."

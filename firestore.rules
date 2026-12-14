@@ -498,8 +498,9 @@ service cloud.firestore {
       return after.acceptingAnswers == false && after.finishedAt == request.time && removedOwnLock(id, before.classTag) &&
         ((after.status == 'abandoned' && changedOnly(before, after,
           ['status', 'acceptingAnswers', 'finishedAt']))
-        || (after.status == 'finished' && after.phase == 'finished' && before.phase == 'leaderboard'
-          && before.qIndex == before.questionCount - 1 && after.expiresAt > request.time
+        || (after.status == 'finished' && after.phase == 'finished' && before.phase in ['reveal', 'leaderboard']
+          && before.scoredThrough == before.qIndex && before.qIndex >= 0
+          && before.accuracy.size() == before.qIndex + 1 && after.expiresAt > request.time
           && after.expiresAt <= request.time + duration.value(30, 'd')
           && changedOnly(before, after, ['status', 'phase', 'finishedAt', 'expiresAt'])));
     }

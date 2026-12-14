@@ -67,7 +67,7 @@ function History({ uid }) {
       {rows.map(s => <Link key={s.id} to={base + "/" + s.id} className={card + " flex items-center gap-3 hover:border-brand-400"}>
         <div className="min-w-0 flex-1"><h2 className="font-bold">{s.title}</h2>
           <p className="text-sm text-slate-500 dark:text-slate-400">{s.className} · {date(s)}</p>
-          <p className="text-xs">{s.standings.length} players · {s.questionCount} questions</p>
+          <p className="text-xs">{s.standings.length} players · {s.accuracy.length} of {s.questionCount} questions played</p>
         </div>
         <strong className="text-xl">{percent(accuracy(s.accuracy))}</strong><ChevronRight size={18} />
       </Link>)}
