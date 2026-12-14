@@ -65,29 +65,45 @@ export async function launchGame(db, hostId, gameId, classTag, settings, mode = 
   });
 }
 
-export async function hostAction(db, hostId, session, action, studentId) {
+export function enrolledPlayers(roster, players) {
+  const ids = new Set(roster.map(p => p.studentId));
+  return players.filter(p => p.state === "joined" && ids.has(p.studentId));
+}
+
+export async function hostAction(db, hostId, session, action, studentId, live) {
   const ref = doc(db, "gameSessions", session.id);
   if (action === "endEarly") {
-    // Re-read after each acknowledged transition. A timer or another host tab
-    // may have closed/scored this round while the confirmation was open.
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const current = (await getDocFromServer(ref)).data();
+    // Every transition already checks the version in a transaction. Only
+    // refresh separately on contention or to obtain the server close time.
+    let current = session;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      if (!current) current = (await getDocFromServer(ref)).data();
       if (current?.hostId !== hostId || current.qIndex !== session.qIndex || current.qIndex < 0)
         throw new Error("The round changed. Check the current question before ending the game.");
       if (current.status === "finished") return;
       if (current.status !== "active") throw new Error("This session has ended.");
       const step = current.phase === "question" ? (current.acceptingAnswers ? "close" : "score") : "finish";
       try {
-        await hostAction(db, hostId, { ...current, id: ref.id }, step);
+        const next = await hostAction(db, hostId, { ...current, id: ref.id }, step, undefined, live);
         if (step === "finish") return;
+        current = step === "score" ? next : null;
       } catch (err) {
         if (err.code !== "stale-session") throw err;
+        current = null;
       }
     }
     throw new Error("The session changed. Please retry ending the game.");
   }
-  let roster, answers;
-  if (action === "next") roster = await getGameRoster(db, hostId, session.classTag);
+  let joined, answers;
+  const source = live?.id === session.id && live?.classTag === session.classTag ? live : null;
+  if (action === "next") {
+    joined = source?.joined;
+    if (!joined) {
+      const roster = await getGameRoster(db, hostId, session.classTag);
+      const snapshot = await getDocsFromServer(query(collection(ref, "players"), where("state", "==", "joined")));
+      joined = enrolledPlayers(roster, snapshot.docs.map(d => d.data()));
+    }
+  }
   // Only read the final answer set after the server has acknowledged closing.
   if (action === "score" && session.closedAt)
     answers = await getDocsFromServer(currentAnswers(ref, session.qIndex));
@@ -96,7 +112,10 @@ export async function hostAction(db, hostId, session, action, studentId) {
     const s = (await tx.get(ref)).data();
     if (s?.hostId !== hostId || s.status !== "active" || s.version !== session.version)
       throw Object.assign(new Error("Session changed. Check the current host screen."), { code: "stale-session" });
-    const update = patch => tx.update(ref, { ...patch, version: s.version + 1, updatedAt: serverTimestamp() });
+    const update = patch => {
+      tx.update(ref, { ...patch, version: s.version + 1, updatedAt: serverTimestamp() });
+      return { ...s, ...patch, version: s.version + 1 };
+    };
     if (action === "abandon" || (action === "finish" && ["reveal", "leaderboard"].includes(s.phase) && s.scoredThrough === s.qIndex)) {
       const lock = doc(db, "activeGames", s.classTag);
       if ((await tx.get(lock)).data()?.sessionId === ref.id) tx.delete(lock);
@@ -125,28 +144,31 @@ export async function hostAction(db, hostId, session, action, studentId) {
     if (action === "close" && s.phase === "question" && s.acceptingAnswers)
       return update({ acceptingAnswers: false, closedAt: serverTimestamp() });
     if (action === "leaders" && s.phase === "reveal") return update({ phase: "leaderboard" });
-    const quiz = (await tx.get(doc(ref, "private", "quiz"))).data();
+    // The private quiz is immutable for the life of this session.
+    const questions = source?.questions?.length === s.questionCount
+      ? source.questions : (await tx.get(doc(ref, "private", "quiz"))).data().questions;
     if (action === "next" && ["lobby", "leaderboard"].includes(s.phase) && s.qIndex + 1 < s.questionCount) {
       const qIndex = s.qIndex + 1;
-      const players = await Promise.all(roster.map(p => tx.get(doc(ref, "players", p.studentId))));
-      const eligiblePlayerIds = players.filter(p => p.data()?.state === "joined").map(p => p.id);
+      // The host already watches both collections. Non-UI callers use the
+      // same intersection from fresh queries, without probing absent students.
+      const eligiblePlayerIds = joined.map(p => p.studentId);
       if (!eligiblePlayerIds.length) throw new Error("Wait for an enrolled student to join.");
       if (new Set([...s.standings.map(r => r.studentId), ...eligiblePlayerIds]).size > GAME_LIMITS.players)
         throw new Error("A game supports up to 50 participants.");
       const extra = {};
       if (s.teamState) {
-        const order=joinOrder(players.map(p=>p.data()).filter(Boolean));
+        const order=joinOrder(joined);
         extra.teamState = balance(s,order);
         if(!qIndex)extra.teamState=Object.fromEntries(order.map(id=>[id,extra.teamState[id]]));
         if (!qIndex && new Set(eligiblePlayerIds.map(id=>extra.teamState[id])).size !== s.modeSettings.count)
           throw Error("Each team needs at least one player.");
       }
       return update({ ...extra, phase: "question", qIndex, eligiblePlayerIds, acceptingAnswers: true, result: null,
-        activeQuestion: publicQuestion(quiz.questions[qIndex], qIndex, s.settings.showQuestionsOnStudentScreens),
+        activeQuestion: publicQuestion(questions[qIndex], qIndex, s.settings.showQuestionsOnStudentScreens),
         questionStartedAt: serverTimestamp(), closedAt: null });
     }
     if (action === "score" && answers && s.phase === "question" && !s.acceptingAnswers && s.scoredThrough < s.qIndex)
-      return update(scoreMode(s, scoreRound(s, quiz.questions[s.qIndex], answers.docs.map(d => d.data()))));
+      return update(scoreMode(s, scoreRound(s, questions[s.qIndex], answers.docs.map(d => d.data()))));
     throw new Error("This action is no longer available.");
   });
 }

@@ -221,10 +221,12 @@ export default function StudentDashboard() {
         );
 
         // 2. Sessions scoped strictly to enrolled classId variants (fallback only if no classIdVariants)
+        if (forceRefresh) invalidateCache(`class_sessions_${uid}_`);
         const sessionsPromise = cachedQuery(
           `student_sessions_${uid}`,
           async () => {
             const sessionDocMap = new Map();
+            const byClass = new Map();
             if (classIdVariants.length > 0) {
               for (let i = 0; i < classIdVariants.length; i += 10) {
                 const chunk = classIdVariants.slice(i, i + 10);
@@ -233,6 +235,10 @@ export default function StudentDashboard() {
                 );
                 snap.docs.forEach((d) => {
                   const data = { id: d.id, ...d.data() };
+                  // Retain the exact query result for classroom and vocab views.
+                  // Those pages apply their own legacy teacher filters.
+                  if (!byClass.has(data.classId)) byClass.set(data.classId, []);
+                  byClass.get(data.classId).push(data);
                   if (
                     uniqueTeacherIds.length === 0 ||
                     !data.teacherId ||
@@ -253,22 +259,25 @@ export default function StudentDashboard() {
                 sessionDocMap.set(d.id, { id: d.id, ...d.data() });
               });
             }
-            return Array.from(sessionDocMap.values());
+            return { sessions: Array.from(sessionDocMap.values()), byClass, variants: new Set(classIdVariants) };
           },
           { forceRefresh }
         );
 
-        // 3. Student Vocab Submissions (shared key across Student pages)
-        const vocabSubsPromise = cachedQuery(
-          `student_vocab_subs_${uid}`,
-          async () => {
-            const snap = await getDocs(
-              query(collection(db, "vocab_submissions"), where("studentId", "==", uid))
-            );
-            return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-          },
-          { forceRefresh }
-        );
+        // The dashboard only shows today's vocabulary and published task indicators.
+        const vocabSubsPromise = sessionsPromise.then(({sessions}) => {
+          if (!sessions.some(s => s.date === todayStr && s.vocabularyWords?.length)) return [];
+          return cachedQuery(
+            `student_vocab_subs_${uid}`,
+            async () => {
+              const snap = await getDocs(
+                query(collection(db, "vocab_submissions"), where("studentId", "==", uid))
+              );
+              return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+            },
+            { forceRefresh }
+          );
+        });
 
         // 4. Published Tasks scoped to enrolled classes (chunked in 10s)
         const tasksPromise = cachedQuery(
@@ -295,16 +304,19 @@ export default function StudentDashboard() {
         );
 
         // 5. Student Task Submissions (shared key across Student pages)
-        const taskSubsPromise = cachedQuery(
-          `student_task_subs_${uid}`,
-          async () => {
-            const snap = await getDocs(
-              query(collection(db, "task_submissions"), where("studentId", "==", uid))
-            );
-            return snap.docs.map((d) => ({ id: d.id, firestoreId: d.id, ...d.data() }));
-          },
-          { forceRefresh }
-        );
+        const taskSubsPromise = tasksPromise.then(tasks => {
+          if (!tasks.length) return [];
+          return cachedQuery(
+            `student_task_subs_${uid}`,
+            async () => {
+              const snap = await getDocs(
+                query(collection(db, "task_submissions"), where("studentId", "==", uid))
+              );
+              return snap.docs.map((d) => ({ id: d.id, firestoreId: d.id, ...d.data() }));
+            },
+            { forceRefresh }
+          );
+        });
 
         // 6. Cached Teacher Schedules (populates Student Timetable & Start/End Times)
         const teachersPromise = cachedQuery(
@@ -347,7 +359,7 @@ export default function StudentDashboard() {
         );
         setAllDiaries(sortedDiaries);
         setTodayDiary(sortedDiaries.find((d) => d.date === todayStr) || null);
-        setAllSessionsList(fetchedSessions);
+        setAllSessionsList(fetchedSessions.sessions);
         setTodayVocabSubmissions(vocabSubs);
         setAllTasks(tasksListData);
         setMyTaskSubmissions(taskSubsData);

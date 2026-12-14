@@ -695,7 +695,9 @@ export default function AdminDashboard() {
 
           const existingExamIds = new Set(allExams.flatMap(e => [e.firestoreId, e.id].filter(Boolean)));
 
-          const subsSnap = await getDocs(collection(db, "exam_submissions"));
+          const subsSnap = await getDocs(query(
+            collection(db, "exam_submissions"), where("status", "in", ["graded", "Graded"])
+          ));
           const gradedSubs = subsSnap.docs
             .map(d => ({ firestoreId: d.id, id: d.id, ...d.data() }))
             .filter(s => (s.status === "graded" || s.status === "Graded") && existingExamIds.has(s.examId));
@@ -1173,12 +1175,22 @@ export default function AdminDashboard() {
     if (user?.role !== "admin" || !user.id) return;
     let cancelled = false;
     let running = false;
-    const sync = async () => {
+    // Only the last successful sweep time survives a reload, never any profiles.
+    // Assignment edits still update access immediately in their own transactions.
+    const key = "wsi:game-access-sync:" + user.id;
+    const sync = async (event) => {
       if (running || cancelled) return;
+      try {
+        const elapsed = Date.now() - Number(sessionStorage.getItem(key));
+        if (!event && elapsed >= 0 && elapsed < ADMIN_CACHE_TTL_MS) return;
+      } catch { /* Storage may be disabled. */ }
       running = true;
       try {
         const result = await reconcileAllTeachers(db, { id: user.id, role: user.role });
         if (cancelled) return;
+        if (!result.failed.length) {
+          try { sessionStorage.setItem(key, String(Date.now())); } catch { /* Best effort. */ }
+        }
         if (result.failed.length) toast.warning("Class access sync failed for " + result.failed.join(", "));
         else if (result.changed) toast.success(`Game Maker access synced for ${result.total} teachers. Updated ${result.changed} class records.`);
       } catch (error) {

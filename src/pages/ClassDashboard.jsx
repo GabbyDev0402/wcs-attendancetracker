@@ -1013,13 +1013,14 @@ export default function ClassDashboard() {
             });
           }
 
-          // 3. Final legacy fallback only if neither array-contains query returned students
+          // Both enrollment array queries were empty. Only legacy teacherId can match.
           const legacySnap = await getDocs(
-            query(collection(db, "users"), where("role", "==", "student"))
+            query(collection(db, "users"), where("teacherId", "==", user.id))
           );
           return legacySnap.docs
             .map((d) => d.data())
             .filter((s) => {
+              if (s.role !== "student") return false;
               const hasClassTag = Array.isArray(s.enrolledClasses) && s.enrolledClasses.includes(classTag);
               if (s.enrolledClasses !== undefined) return hasClassTag;
               const isEnrolledByTeacher = (Array.isArray(s.enrolledTeachers) && s.enrolledTeachers.includes(user.id)) || s.teacherId === user.id;

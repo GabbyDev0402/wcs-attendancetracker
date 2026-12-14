@@ -4,6 +4,7 @@ import { useAuth } from "../context/AuthContext";
 import { toast, confirmDialog } from "../context/FeedbackContext";
 import { db } from "../firebase/config";
 import { collection, getDocs, doc, getDoc, setDoc, deleteDoc, query, where, addDoc, serverTimestamp } from "firebase/firestore";
+import { studentClassSessions } from "../utils/studentSessionCache";
 import { cachedQuery, invalidateCache } from "../utils/firestoreCache";
 import { formatStudentName } from "../utils/helpers";
 import {
@@ -216,15 +217,14 @@ export default function StudentClassDashboard() {
         );
 
         // 2. Scoped Sessions (strictly classIdVariants, NEVER teacher-wide!)
-        const sessionsPromise = cachedQuery(
-          `class_sessions_${targetClassTag}`,
+        const sessionsPromise = studentClassSessions(currentUser.id, targetClassTag, classIdVariants,
           async () => {
             const snap = await getDocs(
               query(collection(db, "sessions"), where("classId", "in", classIdVariants))
             );
             return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
           },
-          { forceRefresh }
+          forceRefresh
         );
 
         // 3. Student Vocab Submissions (shared key with StudentDashboard & StudentVocabHistory)

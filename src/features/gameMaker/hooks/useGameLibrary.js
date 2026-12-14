@@ -1,3 +1,4 @@
+import { cachedQuery } from "../../../utils/firestoreCache";
 import { useEffect, useState } from "react";
 import { db } from "../../../firebase/config";
 import { fetchGames } from "../services/gameLibraryService";
@@ -18,7 +19,8 @@ export function useGameLibrary(ownerId, { search, subject, classTag }) {
   useEffect(() => {
     let current = true;
     setPage((prev) => ({ games: after ? prev.games : [], loading: true, key }));
-    fetchGames(db, ownerId, { search: prefix, subject, classTag }, after)
+    cachedQuery("game-library:" + key + ":" + (after?.id ?? ""),
+      () => fetchGames(db, ownerId, { search: prefix, subject, classTag }, after), { ttlMs: 0 })
       .then(({ games, next }) => {
         if (current) setPage((prev) => ({
           key, games: after ? [...prev.games, ...games] : games, next, loading: false,

@@ -25,6 +25,7 @@ export async function resolveCountWithFallback(primaryCountFn, fallbackCountFns 
     const val = await primaryCountFn();
     return { count: Math.max(0, Number(val) || 0), succeeded: true, source: "primary" };
   } catch (primaryErr) {
+    if (primaryErr?.code === "resource-exhausted") throw primaryErr;
     let lastErr = primaryErr;
     const fallbacks = Array.isArray(fallbackCountFns) ? fallbackCountFns : [fallbackCountFns];
     for (const fn of fallbacks) {
@@ -33,6 +34,7 @@ export async function resolveCountWithFallback(primaryCountFn, fallbackCountFns 
         const val = await fn();
         return { count: Math.max(0, Number(val) || 0), succeeded: true, source: "fallback" };
       } catch (err) {
+        if (err?.code === "resource-exhausted") throw err;
         lastErr = err;
       }
     }

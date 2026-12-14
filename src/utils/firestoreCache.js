@@ -29,21 +29,23 @@ export async function cachedQuery(
     cacheStore.delete(key);
   }
 
-  const promise = (async () => {
-    try {
-      const data = await fetcher();
-      cacheStore.set(key, {
-        data,
-        expiresAt: Date.now() + Math.max(0, ttlMs)
-      });
-      return data;
-    } finally {
-      inflightStore.delete(key);
+  // A refresh, logout or mutation may supersede a slow request.
+  const promise = Promise.resolve().then(fetcher).then(data => {
+    if (ttlMs > 0 && inflightStore.get(key) === promise) {
+      cacheStore.set(key, { data, expiresAt: Date.now() + Math.max(0, ttlMs) });
     }
-  })();
-
+    return data;
+  }).finally(() => {
+    if (inflightStore.get(key) === promise) inflightStore.delete(key);
+  });
   inflightStore.set(key, promise);
   return promise;
+}
+
+/** Read a narrower view of an existing query without extending its lifetime. */
+export function cachedView(key, project) {
+  const entry = cacheStore.get(key);
+  if (entry && Date.now() < entry.expiresAt) return project(entry.data);
 }
 
 /**

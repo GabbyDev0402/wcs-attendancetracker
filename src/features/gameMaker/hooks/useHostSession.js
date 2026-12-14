@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { collection, doc, getDocFromServer, onSnapshot } from "firebase/firestore";
 import { db } from "../../../firebase/config";
-import { currentAnswers, hostAction } from "../services/gameSessionService";
+import { currentAnswers, enrolledPlayers, hostAction } from "../services/gameSessionService";
 import { useGameClock } from "./useGameClock";
 import { useHostSound } from "./useHostSound";
 import { automaticAction, remainingMs } from "../utils/sessionTiming";
-import { getGameRoster } from "../services/gameRosterService";
+import { enrollmentQuery, rosterRows } from "../services/gameRosterService";
+
+const quotaMessage = "Firestore quota reached. The last action may be incomplete. Wait for service to resume, then check Game Library for an active session or saved report.";
+const exhausted = error => error?.code === "resource-exhausted";
+
 
 export function useHostSession(id, uid) {
   const [session, setSession] = useState(null);
@@ -21,14 +25,17 @@ export function useHostSession(id, uid) {
   const [cached, setOffline] = useState(true);
   const { offset, expired, offline } = useGameClock(id, uid, session, cached);
   const inFlight = useRef(false);
+  const snapshots = useRef(null);
+  const [quotaBlocked, setQuotaBlocked] = useState(false);
   const [failedVersion, setFailedVersion] = useState(null);
   const tag = session?.classTag;
+  const active = session?.status === "active";
   const index = session?.phase === "question" ? session.qIndex : -1;
 
   useEffect(() => {
     const ref = doc(db, "gameSessions", id);
     let alive = true;
-    const fail = () => alive && setFatal("Couldn’t load the host console. Check your connection and teacher access.");
+    const fail = err => alive && setFatal(exhausted(err) ? quotaMessage : "Couldn’t load the host console. Check your connection and teacher access.");
     const stop = onSnapshot(ref, { includeMetadataChanges: true }, snap => {
       if (snap.metadata.hasPendingWrites) return;
       setOffline(snap.metadata.fromCache);
@@ -43,25 +50,39 @@ export function useHostSession(id, uid) {
     if (!tag) return;
     const ref = doc(db, "gameSessions", id);
     let alive = true;
-    const fail = () => alive && setFatal("Couldn’t load questions or players. Reload to reconnect.");
+    const source = { id, classTag: tag };
+    snapshots.current = source;
+    const fail = err => alive && setFatal(exhausted(err) ? quotaMessage : "Couldn’t load questions or players. Reload to reconnect.");
     getDocFromServer(doc(ref, "private", "quiz")).then(snap => {
-      if (alive && snap.exists()) setQuestions(snap.data().questions);
+      if (alive && snap.exists()) { source.questions = snap.data().questions; setQuestions(source.questions); }
       else if (alive) fail();
     }).catch(fail);
-    getGameRoster(db, uid, tag).then(rows => { if (alive) setRoster(rows); })
-      .catch(() => { if (alive) setError("Roster unavailable. Check the class assignment or reload."); });
-    const stop = onSnapshot(collection(ref, "players"), snap => setPlayers(snap.docs.map(d => d.data())), fail);
-    return () => { alive = false; stop(); };
+    const stop = onSnapshot(collection(ref, "players"), { includeMetadataChanges: true }, snap => {
+      source.players = snap.metadata.fromCache || snap.metadata.hasPendingWrites ? null : snap.docs.map(d => d.data());
+      if (source.players) setPlayers(source.players);
+    }, fail);
+    return () => { alive = false; snapshots.current = null; stop(); };
   }, [id, tag, uid]);
+
+  useEffect(() => {
+    if (!active || !tag || expired) return;
+    const source = snapshots.current;
+    return onSnapshot(enrollmentQuery(db, tag), { includeMetadataChanges: true }, snap => {
+      source.roster = snap.metadata.fromCache || snap.metadata.hasPendingWrites ? null : rosterRows(snap);
+      if (source.roster) setRoster(source.roster);
+    }, err => {
+      source.roster = null;
+      setError(exhausted(err) ? quotaMessage : "Roster unavailable. Check the class assignment or reload.");
+    });
+  }, [active, expired, id, tag, uid]);
 
   useEffect(() => {
     if (index < 0) return;
     return onSnapshot(currentAnswers(doc(db, "gameSessions", id), index),
       snap => setAnswers({ index, count: snap.size }),
-      () => setError("Live count unavailable. Reload to reconnect."));
+      err => setError(exhausted(err) ? quotaMessage : "Live count unavailable. Reload to reconnect."));
   }, [id, index]);
 
-  const active = session?.status === "active";
   useEffect(() => {
     if (!active || index < 0 || expired) return;
     const timer = setInterval(() => setNow(Date.now()), 200);
@@ -77,11 +98,16 @@ export function useHostSession(id, uid) {
     setBusy(true);
     setError("");
     try {
-      await hostAction(db, uid, session, action, studentId);
+      const live = snapshots.current;
+      const joined = action === "next" && live?.players && live.roster
+        ? enrolledPlayers(live.roster, live.players) : undefined;
+      await hostAction(db, uid, session, action, studentId, { ...live, joined });
+      setQuotaBlocked(false);
       setFailedVersion(null);
     } catch (err) {
       if (["close", "score"].includes(action)) setFailedVersion(session.version);
-      setError(err.code === "permission-denied" ? "Action denied. Check the published Game Maker rules and class access." : err.message);
+      if (exhausted(err)) setQuotaBlocked(true);
+      setError(exhausted(err) ? quotaMessage : err.code === "permission-denied" ? "Action denied. Check the published Game Maker rules and class access." : err.message);
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -90,9 +116,9 @@ export function useHostSession(id, uid) {
 
   useEffect(() => {
     const action = automaticAction(session, seconds, offline || expired || offset === null ||
-      busy || fatal || failedVersion === session?.version);
+      busy || quotaBlocked || fatal || failedVersion === session?.version);
     if (action) run(action);
-  }, [offline, expired, offset, busy, fatal, failedVersion, session, seconds, run]);
+  }, [offline, expired, offset, busy, quotaBlocked, fatal, failedVersion, session, seconds, run]);
 
   return { ...sound, offset, session, questions, players, roster, seconds, expired, run, busy, error, fatal, offline,
     answered: answers?.index === index ? answers.count : 0 };

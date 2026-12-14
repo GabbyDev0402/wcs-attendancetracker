@@ -119,7 +119,8 @@ export default function HostSetup({ game, classes, hostId, close }) {
     if (!tag) return;
     // A missing document has no teacherId for the direct-read rule to check.
     // This scoped query can return an empty result and observes admin repairs.
-    const owned = query(collection(db, "gameClassAccess"), where("teacherId", "==", hostId));
+    const owned = query(collection(db, "gameClassAccess"),
+      where("teacherId", "==", hostId), where("classTag", "==", tag));
     return onSnapshot(
       owned,
       { includeMetadataChanges: true },

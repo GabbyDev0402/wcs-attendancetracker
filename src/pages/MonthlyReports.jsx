@@ -1,3 +1,4 @@
+import { teacherStudents } from "../utils/rosterQueries";
 import React, { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { useSearchParams, useLocation } from "react-router-dom";
 import { db } from "../firebase/config";
@@ -321,18 +322,7 @@ export default function MonthlyReports() {
         const [allStudents, allSessions] = await Promise.all([
           cachedQuery(
             `teacher_students_${uid}`,
-            async () => {
-              const scopedSnap = await getDocs(
-                query(collection(db, "users"), where("enrolledTeachers", "array-contains", uid))
-              );
-              if (!scopedSnap.empty) {
-                return scopedSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-              }
-              const legacySnap = await getDocs(
-                query(collection(db, "users"), where("role", "==", "student"))
-              );
-              return legacySnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-            },
+            () => teacherStudents(currentUser),
             { forceRefresh }
           ),
           cachedQuery(

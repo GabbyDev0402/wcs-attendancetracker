@@ -8,7 +8,7 @@ import {
 } from "firebase/firestore";
 import { reconcileGameClassAccess, reconcileAllTeachers } from "../../src/features/gameMaker/services/gameClassAccessService.js";
 import { reportPage, loadReport, reviewMistakes } from "../../src/features/gameMaker/services/gameReportService.js";
-import { launchGame, hostAction, clockOffset } from "../../src/features/gameMaker/services/gameSessionService.js";
+import { launchGame, hostAction, clockOffset, enrolledPlayers } from "../../src/features/gameMaker/services/gameSessionService.js";
 import { DEFAULT_GAME_SETTINGS } from "../../src/features/gameMaker/constants.js";
 import { joinSession, submitAnswer, watchClassGames, selections } from "../../src/features/gameMaker/services/gamePlayerService.js";
 import { changeLibraryGame, fetchGames, saveQuiz, loadQuiz } from "../../src/features/gameMaker/services/gameLibraryService.js";
@@ -160,6 +160,9 @@ test("Phase 1 Firestore authorization", { skip: !loopback && "Requires a loopbac
 
   await t.test("only administrators reconcile, with collision detection and idempotent updates", async () => {
     const owned = db => getDocs(query(collection(db, "gameClassAccess"), where("teacherId", "==", "teacher")));
+    const selected = () => getDocs(query(collection(teacher, "gameClassAccess"),
+      where("teacherId", "==", "teacher"), where("classTag", "==", classTag)));
+    assert.equal((await selected()).size, 0);
     assert.equal((await owned(teacher)).size, 0);
     await assertFails(owned(otherTeacher));
     await assertFails(setDoc(doc(teacher, "gameClassAccess", classTag), {
@@ -170,6 +173,7 @@ test("Phase 1 Firestore authorization", { skip: !loopback && "Requires a loopbac
       { changed: 1, ambiguous: 1 });
     await reconcileGameClassAccess(admin, adminUser, "teacher", assignments);
     assert.equal((await owned(teacher)).docs.find(d => d.id === classTag).data().enabled, true);
+    assert.equal((await selected()).size, 1);
     assert.deepEqual(await reconcileGameClassAccess(admin, adminUser, "teacher"), { changed: 0, ambiguous: 0 });
     await assert.rejects(reconcileAllTeachers(teacher, { role: "teacher", id: "teacher" }), /Administrator/);
     const all = await reconcileAllTeachers(admin, adminUser);
@@ -277,7 +281,14 @@ test("Phase 1 Firestore authorization", { skip: !loopback && "Requires a loopbac
     await setDoc(doc(studentRef, "players", "studentB"), {
       studentId: "studentB", displayName: "Mina", avatarUrl: null, state: "joined", joinedAt: serverTimestamp(), expiresAt,
     });
-    await act("next");
+    const joined = enrolledPlayers([{studentId:"studentB"},{studentId:"removed"}], [
+      ...(await getDocs(collection(ref,"players"))).docs.map(d=>d.data()),
+      {studentId:"removed",state:"removed"},{studentId:"notEnrolled",state:"joined"}
+    ]);
+    assert.deepEqual(joined.map(p=>p.studentId),["studentB"]);
+    await hostAction(teacher,"teacher",await read(),"next",undefined,{
+      id,classTag,joined,questions:(await getDoc(doc(ref,"private","quiz"))).data().questions
+    });
     const live = (await getDoc(studentRef)).data().activeQuestion;
     assert.equal(live.prompt, null);
     assert.equal(live.optionImages[1].alt, "Mars");

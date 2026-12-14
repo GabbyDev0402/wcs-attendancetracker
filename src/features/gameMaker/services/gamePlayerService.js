@@ -1,4 +1,4 @@
-import { collection, doc, documentId, onSnapshot, query, runTransaction,
+import { collection, doc, documentId, getDocFromServer, setDoc, onSnapshot, query, runTransaction,
   serverTimestamp, Timestamp, where } from "firebase/firestore";
 import { preferredCar } from "../race/race.js";
 import { formatStudentName } from "../../../utils/helpers.js";
@@ -49,8 +49,8 @@ export function joinSession(db, id, uid) {
   return runTransaction(db, async tx => {
     const existing = (await tx.get(player)).data();
     if (existing?.state === "removed") throw new Error("Your teacher removed you from this game.");
-    const s = (await tx.get(ref)).data();
     if (existing?.state === "joined") return existing;
+    const s = (await tx.get(ref)).data();
     if (s?.status !== "active") throw new Error("This game has ended.");
     const profile = (await tx.get(doc(db, "users", uid))).data();
     if (profile?.role !== "student" || !enrolledTags(profile.enrolledClasses).includes(s.classTag))
@@ -75,14 +75,14 @@ export function submitAnswer(db, id, uid, s, choices) {
       new Set(choices).size !== choices.length || choices.some(i => !Number.isInteger(i) || i < 0 || i >= q.options.length))
     throw new Error("This selection is unavailable.");
   const ref = doc(db, "gameSessions", id, "answers", s.qIndex + "_" + uid);
-  // A simultaneous submission in another tab wins without overwriting its choice.
-  return runTransaction(db, async tx => {
-    const existing = (await tx.get(ref)).data();
-    if (existing) return selections(existing);
-    tx.set(ref, {
+  // Rules only permit creation. Read back the winner only on a collision.
+  return setDoc(ref, {
       studentId: uid, qIndex: s.qIndex, submittedAt: serverTimestamp(), expiresAt: expiry(s),
       ...(multi ? { selectedIndices: choices } : { selectedIndex: choices[0] }),
-    });
-    return choices;
+  }).then(() => choices).catch(async err => {
+    if (err.code !== "permission-denied" && err.code !== "already-exists") throw err;
+    const existing = await getDocFromServer(ref);
+    if (!existing.exists()) throw err;
+    return selections(existing.data());
   });
 }

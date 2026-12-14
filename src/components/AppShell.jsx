@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { Link, useNavigate, useLocation, useSearchParams } from "react-router-dom";
 import { db } from "../firebase/config";
-import { collection, query, where, onSnapshot } from "firebase/firestore";
+import { collection, getCountFromServer, query, where, onSnapshot } from "firebase/firestore";
 import { useAuth } from "../context/AuthContext";
 import { formatDisplayName } from "../utils/helpers";
 import ActiveTermBadge from "./ActiveTermBadge";
@@ -124,7 +124,8 @@ export default function AppShell({ children }) {
     );
   const currentTeacherUid = user?.id || user?.uid || "";
 
-  // Live pending diary count for Math teachers across all teacher routes
+  // Game Maker only needs the badge. Avoid streaming every diary while editing or hosting.
+  const inGameMaker = location.pathname.startsWith("/teacher/game-maker");
   useEffect(() => {
     if (!isMathTeacher || !currentTeacherUid) {
       setPendingDiariesCount(0);
@@ -136,6 +137,14 @@ export default function AppShell({ children }) {
       where("status", "==", "pending"),
       where("mathTeacherId", "==", currentTeacherUid)
     );
+
+    if (inGameMaker) {
+      let current = true;
+      getCountFromServer(qPending).then(snap => {
+        if (current) setPendingDiariesCount(snap.data().count);
+      }).catch(err => console.warn("Diary count unavailable:", err.code));
+      return () => { current = false; };
+    }
 
     const unsub = onSnapshot(
       qPending,
@@ -151,7 +160,7 @@ export default function AppShell({ children }) {
     );
 
     return () => unsub();
-  }, [isMathTeacher, currentTeacherUid]);
+  }, [isMathTeacher, currentTeacherUid, inGameMaker]);
 
   // Listen for live Admin sidebar badge counts broadcast from AdminDashboard
   useEffect(() => {

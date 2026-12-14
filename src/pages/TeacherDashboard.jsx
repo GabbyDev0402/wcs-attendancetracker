@@ -1,3 +1,4 @@
+import { teacherStudents } from "../utils/rosterQueries";
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { db } from "../firebase/config";
@@ -190,7 +191,7 @@ export default function TeacherDashboard() {
 
   // Load pending diaries via real-time listener; lazy-load graded archive on Diaries tab
   useEffect(() => {
-    if (!isMathTeacher || !user) return;
+    if (!isMathTeacher || !user || activeTeacherTab !== "diaries") return;
 
     const currentTeacherUid = user.id || user.uid;
 
@@ -215,7 +216,7 @@ export default function TeacherDashboard() {
     return () => {
       unsubPending();
     };
-  }, [isMathTeacher, user?.id]);
+  }, [isMathTeacher, user?.id, activeTeacherTab]);
 
   const loadGradedDiaries = useCallback(
     async (forceRefresh = false) => {
@@ -270,7 +271,7 @@ export default function TeacherDashboard() {
 
   // Real-time Pending Vocab Submissions by Class Listener
   useEffect(() => {
-    if (!user) return;
+    if (!user || activeTeacherTab !== "overview") return;
 
     const qPendingVocabs = query(
       collection(db, "vocab_submissions"),
@@ -302,11 +303,11 @@ export default function TeacherDashboard() {
     });
 
     return () => unsubPendingVocabs();
-  }, [user?.id]);
+  }, [user?.id, activeTeacherTab]);
 
   // Real-time Pending Task Submissions by Class Listener (Zero-cost: teacherId + status filter)
   useEffect(() => {
-    if (!user?.id) return;
+    if (!user?.id || activeTeacherTab !== "overview") return;
 
     const qPendingTasks = query(
       collection(db, "task_submissions"),
@@ -346,7 +347,7 @@ export default function TeacherDashboard() {
     });
 
     return () => unsubPendingTasks();
-  }, [user?.id]);
+  }, [user?.id, activeTeacherTab]);
 
   const loadPendingDiaries = () => { };
 
@@ -601,7 +602,7 @@ export default function TeacherDashboard() {
   };
 
   // Load students and sessions from Firestore to compute dashboard states
-  const hasLoadedDashboardRef = useRef(false);
+  const hasLoadedDashboardRef = useRef("");
   useEffect(() => {
     const fetchDashboardState = async () => {
       if (teacherClasses.length === 0) {
@@ -616,8 +617,9 @@ export default function TeacherDashboard() {
         return;
       }
 
-      if (hasLoadedDashboardRef.current) return;
-      hasLoadedDashboardRef.current = true;
+      const scope = JSON.stringify([user.id, todayStr, activeTeacherTab, teacherClasses.map(c => c.id)]);
+      if (hasLoadedDashboardRef.current === scope) return;
+      hasLoadedDashboardRef.current = scope;
 
       setIsDataLoading(true);
       try {
@@ -630,21 +632,7 @@ export default function TeacherDashboard() {
         // 1. Fetch Students enrolled with this teacher (scoped query + legacy fallback only if empty)
         const rawStudents = await cachedQuery(
           `teacher_students_${user.id}`,
-          async () => {
-            const scopedSnap = await getDocs(
-              query(
-                collection(db, "users"),
-                where("enrolledTeachers", "array-contains", user.id)
-              )
-            );
-            if (!scopedSnap.empty) {
-              return scopedSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-            }
-            const legacySnap = await getDocs(
-              query(collection(db, "users"), where("role", "==", "student"))
-            );
-            return legacySnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-          }
+          () => teacherStudents(user)
         );
         const teacherPrefix = `${user.id}_`;
 
@@ -654,6 +642,11 @@ export default function TeacherDashboard() {
           const matchesClass = s.classId && classIds.includes(s.classId) && s.teacherId !== "unassigned";
           return hasClassTag || hasTeacher || s.teacherId === user.id || matchesClass;
         });
+
+        if (activeTeacherTab === "diaries") {
+          setRawEnrolledStudents(allStudents);
+          return;
+        }
 
         // 2. Fetch Sessions for this teacher (shared cache across TeacherDashboard & Reports)
         const allSessions = await cachedQuery(
@@ -728,7 +721,7 @@ export default function TeacherDashboard() {
     };
 
     fetchDashboardState();
-  }, [teacherClasses.length, todayStr]);
+  }, [teacherClasses, todayStr, activeTeacherTab, user?.id]);
 
   const {
     averageAttendance,

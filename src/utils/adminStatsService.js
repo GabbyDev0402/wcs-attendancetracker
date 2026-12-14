@@ -166,10 +166,6 @@ export async function loadAdminPendingCounts(forceRefresh = false) {
                 query(collection(db, "lessonPlans"), where("status", "==", "submitted"))
               );
               return snap.size;
-            },
-            async () => {
-              const snap = await getDocs(collection(db, "lessonPlans"));
-              return snap.docs.filter((d) => d.data()?.status === "submitted").length;
             }
           ]
         ),
@@ -249,6 +245,7 @@ export async function loadAdminOverviewMetrics(forceRefresh = false, updatedBy =
             }
           }
         } catch (err) {
+          if (err.code === "resource-exhausted") throw err;
           console.warn("Could not read settings/admin_stats, recomputing from directory:", err);
         }
 
@@ -262,6 +259,9 @@ export async function loadAdminOverviewMetrics(forceRefresh = false, updatedBy =
     loadAdminPendingCounts(forceRefresh)
   ]);
 
+  for (const result of [statsOutcome, pendingOutcome]) {
+    if (result.status === "rejected" && result.reason?.code === "resource-exhausted") throw result.reason;
+  }
   const fallbackStats = {
     totalTeachers: 0,
     totalClasses: 0,

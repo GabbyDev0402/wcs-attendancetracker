@@ -3,6 +3,7 @@ import { useParams, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { db } from "../firebase/config";
 import { collection, query, where, getDocs } from "firebase/firestore";
+import { studentClassSessions } from "../utils/studentSessionCache";
 import { cachedQuery } from "../utils/firestoreCache";
 import RichTextDisplay from "../components/RichTextDisplay";
 import VocabGradingGuide from "../components/VocabGradingGuide";
@@ -335,15 +336,14 @@ function HistoryCardItem({ session, submission, wordsList, sessionDate }) {
         );
 
         const [allSessions, list] = await Promise.all([
-          cachedQuery(
-            `class_sessions_${targetClassTag}`,
+          studentClassSessions(currentUser.id, targetClassTag, classIdVariants,
             async () => {
               const snap = await getDocs(
                 query(collection(db, "sessions"), where("classId", "in", classIdVariants))
               );
               return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
             },
-            { forceRefresh }
+            forceRefresh
           ),
           cachedQuery(
             `student_vocab_subs_${currentUser.id}`,
