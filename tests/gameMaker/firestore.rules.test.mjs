@@ -357,11 +357,36 @@ test("Phase 1 Firestore authorization", { skip: !loopback && "Requires a loopbac
     assert.equal(report.students.find(r => r.studentId === "studentB").percent, 50);
     assert.equal(report.rounds[1].wrong, 1);
     assert.equal(report.rounds[1].options[0].votes, 2);
+    const filters = { search: title, subject: "Science", classTag };
+    const before = await fetchGames(teacher, "teacher", filters);
+    const source = before.games.find(row => row.id === game.id);
+    assert.ok(source);
+    await changeLibraryGame(teacher, "teacher", source, "delete");
+    assert.ok((await reportPage(teacher, "teacher")).rows.some(row => row.id === id));
+    assert.equal((await loadReport(teacher, "teacher", id)).questions.length, 3);
+    assert.ok(!(await fetchGames(teacher, "teacher", filters)).games.some(row => row.id === game.id));
     const review = await reviewMistakes(teacher, "teacher", report);
+    assert.notEqual(review.id, game.id);
     const copy = await loadQuiz(teacher, "teacher", review.id);
     assert.equal(copy.state, "draft");
     assert.deepEqual(copy.quiz.questions.at(-1), multi);
     await assertSucceeds(getDoc(doc(ref(studentA), "players", "studentB")));
+  });
+
+  await t.test("returning to the library sees a deletion from another browser", async () => {
+    const filters = { search: "Cache regression", subject: "", classTag: "" };
+    const saved = await saveQuiz(teacher, "teacher", null, 0, {
+      title: filters.search, subject: "Science", classTags: [classTag], questions: [question],
+    }, "ready");
+    assert.equal((await fetchGames(teacher, "teacher", filters)).games.length, 1);
+    const otherTab = env.authenticatedContext("teacher").firestore();
+    const ref = doc(otherTab, "games", saved.id);
+    const batch = writeBatch(otherTab);
+    batch.delete(doc(ref, "content", "quiz"));
+    batch.delete(ref);
+    await batch.commit();
+    await reportPage(teacher, "teacher");
+    assert.equal((await fetchGames(teacher, "teacher", filters)).games.length, 0);
   });
 
   await t.test("launch and discovery are scoped to the canonical class", async () => {

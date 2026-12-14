@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { db } from "../../../firebase/config";
-import { fetchGames, refreshLibrary } from "../services/gameLibraryService";
+import { fetchGames } from "../services/gameLibraryService";
 
 export function useGameLibrary(ownerId, { search, subject, classTag }) {
   const [prefix, setPrefix] = useState("");
@@ -36,7 +36,6 @@ export function useGameLibrary(ownerId, { search, subject, classTag }) {
     loading: page.loading || page.key !== key || search !== prefix,
     loadMore: () => setCursor({ key, next: page.next }),
     refresh: () => {
-      refreshLibrary(ownerId);
       setReload((value) => value + 1);
     },
   };

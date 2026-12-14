@@ -2,7 +2,6 @@ import {
   collection, doc, getDocsFromServer, limit, orderBy, query, runTransaction,
   serverTimestamp, startAfter, where,
 } from "firebase/firestore";
-import { cachedQuery, invalidateCache } from "../../../utils/firestoreCache.js";
 import { normalizeGameTitle, validateQuiz } from "../utils/gameValidation.js";
 import { GAME_LIMITS, GAME_SCHEMA_VERSION, GAME_TYPE } from "../constants.js";
 
@@ -42,40 +41,37 @@ export async function saveQuiz(db, ownerId, id, expectedRevision, quiz, state) {
     });
     tx.set(doc(ref, "content", "quiz"), { schemaVersion: GAME_SCHEMA_VERSION, revision, questions: quiz.questions });
   });
-  refreshLibrary(ownerId);
   return { id: ref.id, revision };
 }
 
 const pageSize = 20;
-const cachePrefix = (ownerId) => `game-library:${ownerId}:`;
 
-export function fetchGames(db, ownerId, { search, subject, classTag }, cursor = null) {
+
+// Always read the current page from the server when returning from reports.
+export async function fetchGames(db, ownerId, { search, subject, classTag }, cursor = null) {
   const prefix = normalizeGameTitle(search);
-  const key = cachePrefix(ownerId) + JSON.stringify([prefix, subject, classTag, cursor?.id]);
-  return cachedQuery(key, async () => {
-    const filters = [where("ownerId", "==", ownerId)];
-    if (subject) filters.push(where("subject", "==", subject));
-    if (classTag) filters.push(where("classTags", "array-contains", classTag));
-    if (prefix) {
-      // Increment the last Unicode scalar for an exclusive prefix boundary.
-      const chars = Array.from(prefix);
-      while (chars.at(-1)?.codePointAt(0) === 0x10ffff) chars.pop();
-      filters.push(where("titleNormalized", ">=", prefix));
-      if (chars.length) {
-        const next = chars.pop().codePointAt(0) + 1;
-        filters.push(where("titleNormalized", "<", chars.join("") + String.fromCodePoint(next === 0xd800 ? 0xe000 : next)));
-      }
-      filters.push(orderBy("titleNormalized"));
-    } else {
-      filters.push(orderBy("updatedAt", "desc"));
+  const filters = [where("ownerId", "==", ownerId)];
+  if (subject) filters.push(where("subject", "==", subject));
+  if (classTag) filters.push(where("classTags", "array-contains", classTag));
+  if (prefix) {
+    // Increment the last Unicode scalar for an exclusive prefix boundary.
+    const chars = Array.from(prefix);
+    while (chars.at(-1)?.codePointAt(0) === 0x10ffff) chars.pop();
+    filters.push(where("titleNormalized", ">=", prefix));
+    if (chars.length) {
+      const next = chars.pop().codePointAt(0) + 1;
+      filters.push(where("titleNormalized", "<", chars.join("") + String.fromCodePoint(next === 0xd800 ? 0xe000 : next)));
     }
-    if (cursor) filters.push(startAfter(cursor));
-    const snapshot = await getDocsFromServer(query(collection(db, "games"), ...filters, limit(pageSize + 1)));
-    return {
-      games: snapshot.docs.slice(0, pageSize).map((item) => ({ ...item.data(), id: item.id })),
-      next: snapshot.size > pageSize ? snapshot.docs[pageSize - 1] : null,
-    };
-  });
+    filters.push(orderBy("titleNormalized"));
+  } else {
+    filters.push(orderBy("updatedAt", "desc"));
+  }
+  if (cursor) filters.push(startAfter(cursor));
+  const snapshot = await getDocsFromServer(query(collection(db, "games"), ...filters, limit(pageSize + 1)));
+  return {
+    games: snapshot.docs.slice(0, pageSize).map((item) => ({ ...item.data(), id: item.id })),
+    next: snapshot.size > pageSize ? snapshot.docs[pageSize - 1] : null,
+  };
 }
 
 export async function changeLibraryGame(db, ownerId, game, action) {
@@ -102,9 +98,4 @@ export async function changeLibraryGame(db, ownerId, game, action) {
     });
     tx.set(doc(copy, "content", "quiz"), { ...quiz, revision: 1 });
   });
-  invalidateCache(cachePrefix(ownerId));
-}
-
-export function refreshLibrary(ownerId) {
-  invalidateCache(cachePrefix(ownerId));
 }

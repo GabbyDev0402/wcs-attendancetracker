@@ -46,7 +46,7 @@ export default function GameMaker() {
     if (action === "host") return setHosting(game);
     if (action === "delete" && !await confirmDialog({
       title: "Delete game?",
-      message: `Delete “${game.title || "Untitled quiz"}” and all its questions? This cannot be undone.`,
+      message: `Delete “${game.title || "Untitled quiz"}” from your library? Completed game reports will remain available. This cannot be undone.`,
       confirmText: "Delete game",
     })) return;
     setBusy(true);
