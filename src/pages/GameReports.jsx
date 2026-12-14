@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
-import { ArrowLeft, ChevronRight, FileSpreadsheet, Printer, RotateCcw } from "lucide-react";
+import { Link, useParams } from "react-router-dom";
+import { ArrowLeft, ChevronRight, FileSpreadsheet, Printer, BookOpen } from "lucide-react";
+import RichTextDisplay from "../components/RichTextDisplay";
+import { quizHtml } from "../features/gameMaker/utils/quizChoices";
 import { useAuth } from "../context/AuthContext";
 import { db } from "../firebase/config";
 import { accuracy, loadReport, reportPage, reviewMistakes } from "../features/gameMaker/services/gameReportService";
@@ -91,11 +93,45 @@ function printReport(node) {
   popup.print();
 }
 
+function MistakeReview({ round, question, index, total, onChange }) {
+  const renderText = value => question.richText && value
+    ? <RichTextDisplay content={quizHtml(value)} className="[&_*]:!text-inherit" /> : value;
+  return <section aria-label="Review mistakes" className={card + " space-y-4"}>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h2 aria-live="polite" className="font-heading text-lg font-bold">
+        Review {index + 1} of {total} · Question {round.index + 1}
+      </h2>
+      {total > 1 && <div className="flex gap-2">
+        <button className={button} disabled={!index} onClick={() => onChange(index - 1)}>Previous</button>
+        <button className={button} disabled={index + 1 === total} onClick={() => onChange(index + 1)}>Next</button>
+      </div>}
+    </div>
+    <div className="text-xl font-semibold">{renderText(question.prompt)}</div>
+    {question.image && <img className="max-h-52 object-contain" src={question.image.url} alt={question.image.alt} />}
+    <p className="text-sm">{round.wrong} wrong · {round.correctCount} correct · {round.eligibleCount - round.answeredCount} skipped</p>
+    <ol className="space-y-2">
+      {round.options.map((option, i) => {
+        const image = question.optionImages?.[i];
+        return <li key={i} className={"flex flex-wrap items-center gap-3 rounded-xl p-3 " +
+          (option.correct ? "bg-teal-500/15" : "bg-slate-500/10")}>
+          <strong>{String.fromCharCode(65 + i)}</strong>
+          <div className="min-w-0 flex-1">
+            {image && <img className="max-h-32 object-contain" src={image.url} alt={image.alt} />}
+            {renderText(question.options[i])}
+          </div>
+          {option.correct && <strong className="text-teal-700 dark:text-teal-300">✓ Correct</strong>}
+          {option.votes != null && <span className="text-sm">{option.votes} {option.votes === 1 ? "vote" : "votes"}</span>}
+        </li>;
+      })}
+    </ol>
+  </section>;
+}
+
 function Detail({ uid, id }) {
   const [report, setReport] = useState(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const navigate = useNavigate();
+  const [reviewIndex, setReviewIndex] = useState(null);
   const sheet = useRef(null);
   useEffect(() => {
     let alive = true;
@@ -112,20 +148,24 @@ function Detail({ uid, id }) {
   if (!report) return <p role="status">{error || "Loading game results…"}</p>;
   const { session: s, rounds, students, questions } = report;
   const missed = rounds.filter(a => a.wrong > 0).sort((a, b) => b.wrong - a.wrong);
+  const review = reviewMistakes(report);
+  const current = review[reviewIndex];
   const focus = students.filter(r => r.attempts && r.correctCount / r.attempts < 0.6);
   const legacy = students.some(r => !r.attempts);
   return <>
     <fieldset disabled={busy} className="flex flex-wrap gap-2">
       <button className={button} onClick={() => act(() => downloadReport(report))}><FileSpreadsheet size={16} />Excel</button>
       <button className={button} onClick={() => act(() => printReport(sheet.current))}><Printer size={16} />Print / PDF</button>
-      <button disabled={!missed.length || !questions.length} className={button + " bg-brand-600 text-white enabled:hover:bg-brand-700"}
-        onClick={() => act(async () => {
-          const draft = await reviewMistakes(db, uid, report);
-          navigate("/teacher/game-maker/" + draft.id + "/edit");
-        })}><RotateCcw size={16} />Review mistakes · {missed.length}</button>
+      <button disabled={!review.length} className={button + " bg-brand-600 text-white enabled:hover:bg-brand-700"}
+        aria-expanded={!!current} onClick={() => setReviewIndex(current ? null : 0)}>
+        <BookOpen size={16} />{current ? "Close review" : "Review mistakes · " + review.length}
+      </button>
     </fieldset>
-    <p className="text-sm">{!questions.length ? "Original questions are unavailable. Only the saved summary remains." :
-      missed.length ? "Review mistakes creates a separate draft with every question answered incorrectly at least once." : "No incorrect submissions to review."}</p>
+    {!questions.length ? <p>Original questions are unavailable. Only the saved summary remains.</p>
+      : !missed.length ? <p>No incorrect submissions to review.</p>
+      : review.length < missed.length && <p>Some missed questions are unavailable.</p>}
+    {current && <MistakeReview round={current} question={questions[current.index]}
+      index={reviewIndex} total={review.length} onChange={setReviewIndex} />}
     {error && <p role="alert">{error}</p>}
     <div ref={sheet} className="space-y-5">
       <div className={card}>

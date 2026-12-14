@@ -1,6 +1,5 @@
 import { collection, doc, getDocFromServer, getDocsFromServer, limit, orderBy, query, startAfter, where } from "firebase/firestore";
 import { richTextToPlainPreview } from "../../../utils/richTextUtils.js";
-import { saveQuiz } from "./gameLibraryService.js";
 
 export async function reportPage(db, uid, cursor) {
   const snapshot = await getDocsFromServer(query(collection(db, "gameSessions"),
@@ -45,15 +44,7 @@ export async function loadReport(db, uid, id) {
   return summarize(session, players.docs.map(d => d.data()), quiz.data()?.questions ?? []);
 }
 
-export async function reviewMistakes(db, uid, { session, rounds, questions }) {
-  if (uid !== session.hostId) throw new Error("Only the game host can create a review.");
-  const missed = rounds.filter(a => a.wrong > 0).map(a => questions[a.index]);
-  if (!missed.length || missed.some(q => !q)) throw new Error("No missed questions available.");
-  const original = await getDocFromServer(doc(db, "games", session.gameId)).catch(err => {
-    if (err.code !== "permission-denied") throw err;
-  });
-  return saveQuiz(db, uid, null, 0, {
-    title: ("Review · " + session.title).slice(0, 120), classTags: [session.classTag],
-    subject: original?.data()?.subject ?? "", questions: missed,
-  }, "draft");
+export function reviewMistakes({ rounds, questions }) {
+  return rounds.filter(round => round.wrong > 0 && questions[round.index])
+    .sort((a, b) => b.wrong - a.wrong);
 }

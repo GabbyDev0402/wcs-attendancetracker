@@ -379,11 +379,12 @@ test("Phase 1 Firestore authorization", { skip: !loopback && "Requires a loopbac
     assert.ok((await reportPage(teacher, "teacher")).rows.some(row => row.id === id));
     assert.equal((await loadReport(teacher, "teacher", id)).questions.length, 3);
     assert.ok(!(await fetchGames(teacher, "teacher", filters)).games.some(row => row.id === game.id));
-    const review = await reviewMistakes(teacher, "teacher", report);
-    assert.notEqual(review.id, game.id);
-    const copy = await loadQuiz(teacher, "teacher", review.id);
-    assert.equal(copy.state, "draft");
-    assert.deepEqual(copy.quiz.questions.at(-1), multi);
+    const libraryIds = async () => (await fetchGames(teacher, "teacher", {})).games.map(row => row.id);
+    const ids = await libraryIds();
+    const review = reviewMistakes(report);
+    assert.ok(review.some(round => round.index === 1 && round.options.every(o => o.correct)));
+    assert.deepEqual(reviewMistakes(report), review);
+    assert.deepEqual(await libraryIds(), ids);
     await assertSucceeds(getDoc(doc(ref(studentA), "players", "studentB")));
   });
 

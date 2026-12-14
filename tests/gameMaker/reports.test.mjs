@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import Excel from "exceljs";
-import { summarize, accuracy } from "../../src/features/gameMaker/services/gameReportService.js";
+import { summarize, accuracy, reviewMistakes } from "../../src/features/gameMaker/services/gameReportService.js";
 import { reportWorkbook } from "../../src/features/gameMaker/utils/reportExport.js";
 
 const session = {
@@ -38,4 +38,12 @@ test("Excel export opens with student, question and choice data", async () => {
   assert.equal(book.getWorksheet("Students").getCell("H4").value, 2.5);
   assert.equal(book.getWorksheet("Questions").getCell("B4").value, "Pick Earth");
   assert.equal(book.getWorksheet("Choices").getCell("C4").value, "Earth");
+});
+
+test("review only shows available missed questions, most wrong first, without reordering the report", () => {
+  assert.deepEqual(reviewMistakes(result), []);
+  const rounds = [{ index: 0, wrong: 1 }, { index: 1, wrong: 3 }, { index: 2, wrong: 0 }];
+  const report = { rounds, questions: Array(3).fill(questions[0]) };
+  assert.deepEqual(reviewMistakes(report), [rounds[1], rounds[0]]);
+  assert.deepEqual(rounds.map(r => r.index), [0, 1, 2]);
 });
