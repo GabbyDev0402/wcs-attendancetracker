@@ -1175,21 +1175,21 @@ export default function AdminDashboard() {
     if (user?.role !== "admin" || !user.id) return;
     let cancelled = false;
     let running = false;
-    // Only the last successful sweep time survives a reload, never any profiles.
-    // Assignment edits still update access immediately in their own transactions.
+    // Persist last successful sync timestamp across tabs (12h throttle); assignment edits still sync inline.
     const key = "wsi:game-access-sync:" + user.id;
-    const sync = async (event) => {
+    const GAME_ACCESS_SYNC_TTL_MS = 12 * 60 * 60 * 1000;
+    const sync = async () => {
       if (running || cancelled) return;
       try {
-        const elapsed = Date.now() - Number(sessionStorage.getItem(key));
-        if (!event && elapsed >= 0 && elapsed < ADMIN_CACHE_TTL_MS) return;
+        const elapsed = Date.now() - Number(localStorage.getItem(key));
+        if (elapsed >= 0 && elapsed < GAME_ACCESS_SYNC_TTL_MS) return;
       } catch { /* Storage may be disabled. */ }
       running = true;
       try {
         const result = await reconcileAllTeachers(db, { id: user.id, role: user.role });
         if (cancelled) return;
         if (!result.failed.length) {
-          try { sessionStorage.setItem(key, String(Date.now())); } catch { /* Best effort. */ }
+          try { localStorage.setItem(key, String(Date.now())); } catch { /* Best effort. */ }
         }
         if (result.failed.length) toast.warning("Class access sync failed for " + result.failed.join(", "));
         else if (result.changed) toast.success(`Game Maker access synced for ${result.total} teachers. Updated ${result.changed} class records.`);

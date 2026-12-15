@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef } from "react";
 import { Link, useNavigate, useLocation, useSearchParams } from "react-router-dom";
 import { db } from "../firebase/config";
-import { collection, getCountFromServer, query, where, onSnapshot } from "firebase/firestore";
+import { collection, getCountFromServer, query, where } from "firebase/firestore";
+import { cachedQuery } from "../utils/firestoreCache";
 import { useAuth } from "../context/AuthContext";
 import { formatDisplayName } from "../utils/helpers";
 import ActiveTermBadge from "./ActiveTermBadge";
@@ -124,43 +125,45 @@ export default function AppShell({ children }) {
     );
   const currentTeacherUid = user?.id || user?.uid || "";
 
-  // Game Maker only needs the badge. Avoid streaming every diary while editing or hosting.
-  const inGameMaker = location.pathname.startsWith("/teacher/game-maker");
+  // Fetch pending diary count via cached aggregation instead of streaming all diary docs on every page
   useEffect(() => {
     if (!isMathTeacher || !currentTeacherUid) {
       setPendingDiariesCount(0);
       return;
     }
 
+    let current = true;
     const qPending = query(
       collection(db, "diaries"),
       where("status", "==", "pending"),
       where("mathTeacherId", "==", currentTeacherUid)
     );
 
-    if (inGameMaker) {
-      let current = true;
-      getCountFromServer(qPending).then(snap => {
-        if (current) setPendingDiariesCount(snap.data().count);
-      }).catch(err => console.warn("Diary count unavailable:", err.code));
-      return () => { current = false; };
-    }
-
-    const unsub = onSnapshot(
-      qPending,
-      (snap) => {
-        const count = snap.docs.filter(
-          (docSnap) => docSnap.data()?.mathTeacherId === currentTeacherUid
-        ).length;
-        setPendingDiariesCount(count);
+    cachedQuery(
+      `teacher_pending_diary_count_${currentTeacherUid}`,
+      async () => {
+        const snap = await getCountFromServer(qPending);
+        return snap.data().count;
       },
-      (err) => {
-        console.error("Error listening to pending diaries count:", err);
-      }
-    );
+      { ttlMs: 2 * 60 * 1000 }
+    )
+      .then((count) => {
+        if (current) setPendingDiariesCount(Number(count) || 0);
+      })
+      .catch((err) => console.warn("Diary count unavailable:", err?.code || err?.message));
 
-    return () => unsub();
-  }, [isMathTeacher, currentTeacherUid, inGameMaker]);
+    const handlePendingDiariesSync = (e) => {
+      if (typeof e?.detail?.count === "number") {
+        setPendingDiariesCount(e.detail.count);
+      }
+    };
+    window.addEventListener("wsi:pending-diaries-count", handlePendingDiariesSync);
+
+    return () => {
+      current = false;
+      window.removeEventListener("wsi:pending-diaries-count", handlePendingDiariesSync);
+    };
+  }, [isMathTeacher, currentTeacherUid]);
 
   // Listen for live Admin sidebar badge counts broadcast from AdminDashboard
   useEffect(() => {

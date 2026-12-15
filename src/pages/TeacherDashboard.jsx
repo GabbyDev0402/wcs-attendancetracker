@@ -3,7 +3,11 @@ import React, { useState, useEffect, useRef, useMemo, useCallback } from "react"
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { db } from "../firebase/config";
 import { collection, query, where, getDocs, doc, updateDoc, onSnapshot } from "firebase/firestore";
-import { cachedQuery, invalidateCache } from "../utils/firestoreCache";
+import { cachedQuery, cachedView, invalidateCache } from "../utils/firestoreCache";
+import {
+  getTermSessionCutoffYmd,
+  runDateScopedQueryWithFallback
+} from "../utils/sessionQueryUtils";
 import { useAuth } from "../context/AuthContext";
 import { toast } from "../context/FeedbackContext";
 import {
@@ -88,6 +92,8 @@ import {
   Play
 } from "lucide-react";
 
+let teacherSessionsDateIndexReady = true;
+
 export default function TeacherDashboard() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -133,6 +139,18 @@ export default function TeacherDashboard() {
   // Math Teacher Detection & Sidebar-Driven Diary Grading Tab
   const isMathTeacher = (user?.assignments || []).some(a => (a.subject || '').toLowerCase().includes('math'));
   const activeTeacherTab = isMathTeacher && searchParams.get("tab") === "diaries" ? "diaries" : "overview";
+  const [hasVisitedOverview, setHasVisitedOverview] = useState(
+    () => activeTeacherTab === "overview"
+  );
+  useEffect(() => {
+    if (activeTeacherTab === "overview") {
+      setHasVisitedOverview(true);
+    }
+  }, [activeTeacherTab]);
+  const [hasFullTeacherSessions, setHasFullTeacherSessions] = useState(false);
+  useEffect(() => {
+    setHasFullTeacherSessions(false);
+  }, [user?.id]);
   const [pendingDiaries, setPendingDiaries] = useState([]);
   const [isPendingDiariesLoading, setIsPendingDiariesLoading] = useState(false);
   const [selectedDiary, setSelectedDiary] = useState(null);
@@ -208,6 +226,10 @@ export default function TeacherDashboard() {
         .filter(d => d.mathTeacherId === currentTeacherUid);
       setPendingDiaries(items);
       setIsPendingDiariesLoading(false);
+      invalidateCache(`teacher_pending_diary_count_${currentTeacherUid}`);
+      window.dispatchEvent(
+        new CustomEvent("wsi:pending-diaries-count", { detail: { count: items.length } })
+      );
     }, (e) => {
       console.error("Error listening to pending diaries:", e);
       setIsPendingDiariesLoading(false);
@@ -271,7 +293,7 @@ export default function TeacherDashboard() {
 
   // Real-time Pending Vocab Submissions by Class Listener
   useEffect(() => {
-    if (!user || activeTeacherTab !== "overview") return;
+    if (!user?.id || !hasVisitedOverview) return;
 
     const qPendingVocabs = query(
       collection(db, "vocab_submissions"),
@@ -303,11 +325,11 @@ export default function TeacherDashboard() {
     });
 
     return () => unsubPendingVocabs();
-  }, [user?.id, activeTeacherTab]);
+  }, [user?.id, hasVisitedOverview]);
 
   // Real-time Pending Task Submissions by Class Listener (Zero-cost: teacherId + status filter)
   useEffect(() => {
-    if (!user?.id || activeTeacherTab !== "overview") return;
+    if (!user?.id || !hasVisitedOverview) return;
 
     const qPendingTasks = query(
       collection(db, "task_submissions"),
@@ -347,7 +369,7 @@ export default function TeacherDashboard() {
     });
 
     return () => unsubPendingTasks();
-  }, [user?.id, activeTeacherTab]);
+  }, [user?.id, hasVisitedOverview]);
 
   const loadPendingDiaries = () => { };
 
@@ -601,6 +623,33 @@ export default function TeacherDashboard() {
     }
   };
 
+  const termCutoffYmd = useMemo(
+    () => getTermSessionCutoffYmd(academicCalendar, todayStr),
+    [academicCalendar, todayStr]
+  );
+
+  const fetchFullTeacherSessions = useCallback(async (teacherUid, classIdList = []) => {
+    return cachedQuery(`teacher_sessions_${teacherUid}`, async () => {
+      const sessionsSnap = await getDocs(
+        query(collection(db, "sessions"), where("teacherId", "==", teacherUid))
+      );
+      if (!sessionsSnap.empty || classIdList.length === 0) {
+        return sessionsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      }
+      const legacyMap = new Map();
+      for (let i = 0; i < classIdList.length; i += 10) {
+        const chunk = classIdList.slice(i, i + 10);
+        const legacySnap = await getDocs(
+          query(collection(db, "sessions"), where("classId", "in", chunk))
+        );
+        legacySnap.docs.forEach((d) => {
+          legacyMap.set(d.id, { id: d.id, ...d.data() });
+        });
+      }
+      return Array.from(legacyMap.values());
+    });
+  }, []);
+
   // Load students and sessions from Firestore to compute dashboard states
   const hasLoadedDashboardRef = useRef("");
   useEffect(() => {
@@ -648,29 +697,57 @@ export default function TeacherDashboard() {
           return;
         }
 
-        // 2. Fetch Sessions for this teacher (shared cache across TeacherDashboard & Reports)
-        const allSessions = await cachedQuery(
-          `teacher_sessions_${user.id}`,
-          async () => {
-            const sessionsSnap = await getDocs(
-              query(collection(db, "sessions"), where("teacherId", "==", user.id))
-            );
-            if (!sessionsSnap.empty || classIds.length === 0) {
-              return sessionsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-            }
-            const legacyMap = new Map();
-            for (let i = 0; i < classIds.length; i += 10) {
-              const chunk = classIds.slice(i, i + 10);
-              const legacySnap = await getDocs(
-                query(collection(db, "sessions"), where("classId", "in", chunk))
-              );
-              legacySnap.docs.forEach((d) => {
-                legacyMap.set(d.id, { id: d.id, ...d.data() });
-              });
-            }
-            return Array.from(legacyMap.values());
-          }
-        );
+        // 2. Fetch Sessions scoped to Active Term by default; upgrade to full year on demand
+        const cachedFull = cachedView(`teacher_sessions_${user.id}`, (rows) => rows);
+        let allSessions;
+        if (cachedFull) {
+          allSessions = cachedFull;
+          setHasFullTeacherSessions(true);
+        } else if (attendanceScope === "ALL" || !termCutoffYmd) {
+          allSessions = await fetchFullTeacherSessions(user.id, classIds);
+          setHasFullTeacherSessions(true);
+        } else {
+          const termRes = await cachedQuery(
+            `teacher_sessions_${user.id}_term_${termCutoffYmd}`,
+            () =>
+              runDateScopedQueryWithFallback({
+                indexAvailable: teacherSessionsDateIndexReady,
+                runScoped: async () => {
+                  const sessionsSnap = await getDocs(
+                    query(
+                      collection(db, "sessions"),
+                      where("teacherId", "==", user.id),
+                      where("date", ">=", termCutoffYmd)
+                    )
+                  );
+                  if (!sessionsSnap.empty || classIds.length === 0) {
+                    return sessionsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+                  }
+                  const legacyMap = new Map();
+                  for (let i = 0; i < classIds.length; i += 10) {
+                    const chunk = classIds.slice(i, i + 10);
+                    const legacySnap = await getDocs(
+                      query(
+                        collection(db, "sessions"),
+                        where("classId", "in", chunk),
+                        where("date", ">=", termCutoffYmd)
+                      )
+                    );
+                    legacySnap.docs.forEach((d) => {
+                      legacyMap.set(d.id, { id: d.id, ...d.data() });
+                    });
+                  }
+                  return Array.from(legacyMap.values());
+                },
+                runFull: () => fetchFullTeacherSessions(user.id, classIds),
+                onIndexMissing: () => {
+                  teacherSessionsDateIndexReady = false;
+                }
+              })
+          );
+          allSessions = termRes.data;
+          setHasFullTeacherSessions(Boolean(termRes.isFullHistory));
+        }
 
         // 3. Determine today's logged state & pending classes count
         const todayRecs = allSessions.filter(r => r.date === todayStr);
@@ -721,7 +798,34 @@ export default function TeacherDashboard() {
     };
 
     fetchDashboardState();
-  }, [teacherClasses, todayStr, activeTeacherTab, user?.id]);
+  }, [teacherClasses, todayStr, activeTeacherTab, user?.id, attendanceScope, termCutoffYmd, fetchFullTeacherSessions]);
+
+  // Lazy-load full-year sessions only when the teacher explicitly switches scope to "All Year"
+  useEffect(() => {
+    if (
+      attendanceScope !== "ALL" ||
+      hasFullTeacherSessions ||
+      !user?.id ||
+      activeTeacherTab !== "overview" ||
+      teacherClasses.length === 0
+    ) {
+      return;
+    }
+    let alive = true;
+    const classIds = teacherClasses.map((c) => c.id);
+    fetchFullTeacherSessions(user.id, classIds)
+      .then((fullRows) => {
+        if (!alive) return;
+        setRawSessions(fullRows);
+        setHasFullTeacherSessions(true);
+      })
+      .catch((err) => {
+        console.warn("Could not load full-year sessions:", err);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [attendanceScope, hasFullTeacherSessions, user?.id, activeTeacherTab, teacherClasses, fetchFullTeacherSessions]);
 
   const {
     averageAttendance,

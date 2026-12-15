@@ -246,7 +246,7 @@ service cloud.firestore {
       return role('admin');
     }
     function teacher(uid) {
-      return role('teacher') && request.auth.uid == uid;
+      return request.auth != null && request.auth.uid == uid && role('teacher');
     }
     function enrolled(tag) {
       return role('student') && tag in get(profilePath(request.auth.uid)).data.get('enrolledClasses', []);
@@ -361,8 +361,8 @@ service cloud.firestore {
     }
     match /activeGames/{tag} {
       // Path-based membership enables an explicit document-ID in query. The client hides expired cards.
-      allow read: if administrator() || enrolled(tag) || teacher(resource.data.hostId) ||
-        (role('teacher') && get(accessPath(tag)).data.teacherId == request.auth.uid);
+      allow read: if teacher(resource.data.hostId) || enrolled(tag) || administrator()
+        || (role('teacher') && get(accessPath(tag)).data.teacherId == request.auth.uid);
       allow create: if teacher(request.resource.data.hostId) && validDiscovery(tag, request.resource.data);
       allow update: if teacher(resource.data.hostId) && teacher(request.resource.data.hostId)
         && resource.data.expiresAt <= request.time && validDiscovery(tag, request.resource.data);
@@ -551,8 +551,10 @@ service cloud.firestore {
       return enrolled(session.classTag) && session.expiresAt > request.time
         && enabledClass(session) && get(profilePath(session.hostId)).data.role == 'teacher';
     }
-    function canPlay(id, session) {
-      return canDiscoverSession(session) && session.status in ['active', 'finished']
+    function canPlayJoined(id, session) {
+      return request.auth != null
+        && session.status in ['active', 'finished']
+        && session.expiresAt > request.time
         && isJoined(id, request.auth.uid);
     }
     function validPrivateQuiz(id, data) {
@@ -595,7 +597,7 @@ service cloud.firestore {
       let session = get(sessionPath(id)).data;
       let multi = session.activeQuestion.type == 'multi_select';
       return exact(data, ['studentId', 'qIndex', multi ? 'selectedIndices' : 'selectedIndex', 'submittedAt', 'expiresAt'])
-        && canPlay(id, session) && session.status == 'active' && session.phase == 'question'
+        && canPlayJoined(id, session) && session.status == 'active' && session.phase == 'question'
         && session.acceptingAnswers && request.auth.uid in session.eligiblePlayerIds
         && data.studentId == request.auth.uid && data.qIndex == session.qIndex
         && answerId == string(session.qIndex) + '_' + request.auth.uid
@@ -606,11 +608,12 @@ service cloud.firestore {
         && data.expiresAt == session.expiresAt + duration.value(24, 'h');
     }
     match /gameSessions/{id} {
-      allow get: if administrator() || teacher(resource.data.hostId)
+      allow get: if teacher(resource.data.hostId)
+        || canPlayJoined(id, resource.data)
         || (canDiscoverSession(resource.data) && resource.data.status == 'active'
           && !exists(playerPath(id, request.auth.uid)))
-        || canPlay(id, resource.data);
-      allow list: if administrator() || teacher(resource.data.hostId);
+        || administrator();
+      allow list: if teacher(resource.data.hostId) || administrator();
       allow create: if teacher(request.resource.data.hostId) && validSession(request.resource.data)
         && validLaunch(id, request.resource.data);
       allow update: if canUpdateSession(id, resource.data, request.resource.data);
@@ -622,11 +625,11 @@ service cloud.firestore {
       }
       match /players/{uid} {
         allow get: if teacher(get(sessionPath(id)).data.hostId)
-          || (enrolled(get(sessionPath(id)).data.classTag) && request.auth.uid == uid)
-          || canPlay(id, get(sessionPath(id)).data);
+          || canPlayJoined(id, get(sessionPath(id)).data)
+          || (enrolled(get(sessionPath(id)).data.classTag) && request.auth.uid == uid);
         allow list: if teacher(get(sessionPath(id)).data.hostId)
-          || (get(sessionPath(id)).data.phase == 'lobby' && canPlay(id, get(sessionPath(id)).data)
-            && resource.data.state == 'joined');
+          || (get(sessionPath(id)).data.phase == 'lobby' && resource.data.state == 'joined'
+            && canPlayJoined(id, get(sessionPath(id)).data));
         allow create: if canDiscoverSession(get(sessionPath(id)).data) && request.auth.uid == uid
           && get(sessionPath(id)).data.status == 'active' && validPlayer(uid, request.resource.data)
           && (!('vehicleId' in request.resource.data) || validCar(get(sessionPath(id)).data,request.resource.data))
@@ -634,7 +637,7 @@ service cloud.firestore {
           && request.resource.data.state == 'joined' && request.resource.data.joinedAt == request.time
           && request.resource.data.expiresAt == get(sessionPath(id)).data.expiresAt + duration.value(24, 'h');
         allow update: if request.auth.uid == uid && resource.data.state == 'joined'
-          && canPlay(id,get(sessionPath(id)).data) && validCar(get(sessionPath(id)).data,request.resource.data)
+          && canPlayJoined(id, get(sessionPath(id)).data) && validCar(get(sessionPath(id)).data, request.resource.data)
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['vehicleId','paintId']);
         allow update: if teacher(get(sessionPath(id)).data.hostId)
           && validPlayer(uid, request.resource.data)
@@ -643,8 +646,8 @@ service cloud.firestore {
       }
       match /answers/{answerId} {
         allow get: if teacher(get(sessionPath(id)).data.hostId)
-          || (canPlay(id, get(sessionPath(id)).data) && answerId.matches('[0-9]+_.+')
-            && answerId.replace('^[0-9]+_', '') == request.auth.uid);
+          || (answerId.matches('[0-9]+_.+') && answerId.replace('^[0-9]+_', '') == request.auth.uid
+            && canPlayJoined(id, get(sessionPath(id)).data));
         allow list: if teacher(get(sessionPath(id)).data.hostId);
         allow create: if validAnswer(id, answerId, request.resource.data);
       }
@@ -652,7 +655,7 @@ service cloud.firestore {
         function ownsClock() {
           let session = get(sessionPath(id)).data;
           return request.auth != null && request.auth.uid == uid
-            && (teacher(session.hostId) || canPlay(id, session));
+            && (teacher(session.hostId) || canPlayJoined(id, session));
         }
         allow get, delete: if ownsClock();
         allow create, update: if ownsClock() && exact(request.resource.data, ['measuredAt'])

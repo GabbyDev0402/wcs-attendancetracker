@@ -2,6 +2,7 @@ import {
   collection, doc, getDocsFromServer, limit, orderBy, query, runTransaction,
   serverTimestamp, startAfter, where,
 } from "firebase/firestore";
+import { invalidateCache } from "../../../utils/firestoreCache.js";
 import { normalizeGameTitle, validateQuiz } from "../utils/gameValidation.js";
 import { GAME_LIMITS, GAME_SCHEMA_VERSION, GAME_TYPE } from "../constants.js";
 
@@ -41,6 +42,7 @@ export async function saveQuiz(db, ownerId, id, expectedRevision, quiz, state) {
     });
     tx.set(doc(ref, "content", "quiz"), { schemaVersion: GAME_SCHEMA_VERSION, revision, questions: quiz.questions });
   });
+  invalidateCache("game-library:");
   return { id: ref.id, revision };
 }
 
@@ -98,4 +100,5 @@ export async function changeLibraryGame(db, ownerId, game, action) {
     });
     tx.set(doc(copy, "content", "quiz"), { ...quiz, revision: 1 });
   });
+  invalidateCache("game-library:");
 }

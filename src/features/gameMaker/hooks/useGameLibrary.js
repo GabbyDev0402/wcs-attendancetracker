@@ -1,4 +1,4 @@
-import { cachedQuery } from "../../../utils/firestoreCache";
+import { cachedQuery, invalidateCache } from "../../../utils/firestoreCache";
 import { useEffect, useState } from "react";
 import { db } from "../../../firebase/config";
 import { fetchGames } from "../services/gameLibraryService";
@@ -20,7 +20,7 @@ export function useGameLibrary(ownerId, { search, subject, classTag }) {
     let current = true;
     setPage((prev) => ({ games: after ? prev.games : [], loading: true, key }));
     cachedQuery("game-library:" + key + ":" + (after?.id ?? ""),
-      () => fetchGames(db, ownerId, { search: prefix, subject, classTag }, after), { ttlMs: 0 })
+      () => fetchGames(db, ownerId, { search: prefix, subject, classTag }, after), { ttlMs: 2 * 60 * 1000 })
       .then(({ games, next }) => {
         if (current) setPage((prev) => ({
           key, games: after ? [...prev.games, ...games] : games, next, loading: false,
@@ -38,6 +38,7 @@ export function useGameLibrary(ownerId, { search, subject, classTag }) {
     loading: page.loading || page.key !== key || search !== prefix,
     loadMore: () => setCursor({ key, next: page.next }),
     refresh: () => {
+      invalidateCache("game-library:");
       setReload((value) => value + 1);
     },
   };

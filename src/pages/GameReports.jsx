@@ -24,7 +24,7 @@ function History({ uid }) {
   const [error, setError] = useState("");
   useEffect(() => {
     let alive = true;
-    cachedQuery("game-history:" + uid, () => reportPage(db, uid), { ttlMs: 0 }).then(data => { if (alive) setPage(data); })
+    cachedQuery("game-history:" + uid, () => reportPage(db, uid), { ttlMs: 2 * 60 * 1000 }).then(data => { if (alive) setPage(data); })
       .catch(err => { if (alive) setError(failure(err)); })
       .finally(() => { if (alive) setBusy(false); });
     return () => { alive = false; };
@@ -137,7 +137,7 @@ function Detail({ uid, id }) {
   const sheet = useRef(null);
   useEffect(() => {
     let alive = true;
-    cachedQuery("game-report:" + uid + ":" + id, () => loadReport(db, uid, id), { ttlMs: 0 }).then(data => { if (alive) setReport(data); })
+    cachedQuery("game-report:" + uid + ":" + id, () => loadReport(db, uid, id), { ttlMs: 10 * 60 * 1000 }).then(data => { if (alive) setReport(data); })
       .catch(err => { if (alive) setError(failure(err)); });
     return () => { alive = false; };
   }, [uid, id]);

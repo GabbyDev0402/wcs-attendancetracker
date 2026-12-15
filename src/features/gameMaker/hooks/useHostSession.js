@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { collection, doc, getDocFromServer, onSnapshot } from "firebase/firestore";
+import { collection, doc, getDocFromServer, getDocs, onSnapshot } from "firebase/firestore";
 import { db } from "../../../firebase/config";
 import { currentAnswers, enrolledPlayers, hostAction } from "../services/gameSessionService";
 import { useGameClock } from "./useGameClock";
@@ -57,6 +57,15 @@ export function useHostSession(id, uid) {
       if (alive && snap.exists()) { source.questions = snap.data().questions; setQuestions(source.questions); }
       else if (alive) fail();
     }).catch(fail);
+    getDocs(enrollmentQuery(db, tag)).then(snap => {
+      if (!alive) return;
+      source.roster = rosterRows(snap);
+      setRoster(source.roster);
+    }).catch(err => {
+      if (!alive) return;
+      source.roster = null;
+      setError(exhausted(err) ? quotaMessage : "Roster unavailable. Check the class assignment or reload.");
+    });
     const stop = onSnapshot(collection(ref, "players"), { includeMetadataChanges: true }, snap => {
       source.players = snap.metadata.fromCache || snap.metadata.hasPendingWrites ? null : snap.docs.map(d => d.data());
       if (source.players) setPlayers(source.players);
@@ -65,22 +74,21 @@ export function useHostSession(id, uid) {
   }, [id, tag, uid]);
 
   useEffect(() => {
-    if (!active || !tag || expired) return;
-    const source = snapshots.current;
-    return onSnapshot(enrollmentQuery(db, tag), { includeMetadataChanges: true }, snap => {
-      source.roster = snap.metadata.fromCache || snap.metadata.hasPendingWrites ? null : rosterRows(snap);
-      if (source.roster) setRoster(source.roster);
-    }, err => {
-      source.roster = null;
-      setError(exhausted(err) ? quotaMessage : "Roster unavailable. Check the class assignment or reload.");
-    });
-  }, [active, expired, id, tag, uid]);
-
-  useEffect(() => {
     if (index < 0) return;
-    return onSnapshot(currentAnswers(doc(db, "gameSessions", id), index),
-      snap => setAnswers({ index, count: snap.size }),
-      err => setError(exhausted(err) ? quotaMessage : "Live count unavailable. Reload to reconnect."));
+    return onSnapshot(
+      currentAnswers(doc(db, "gameSessions", id), index),
+      { includeMetadataChanges: true },
+      snap => {
+        if (snapshots.current && !snap.metadata.fromCache && !snap.metadata.hasPendingWrites) {
+          snapshots.current.answers = {
+            qIndex: index,
+            docs: snap.docs.map(d => d.data())
+          };
+        }
+        setAnswers({ index, count: snap.size });
+      },
+      err => setError(exhausted(err) ? quotaMessage : "Live count unavailable. Reload to reconnect.")
+    );
   }, [id, index]);
 
   useEffect(() => {

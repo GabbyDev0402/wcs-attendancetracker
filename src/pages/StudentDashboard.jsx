@@ -5,7 +5,11 @@ import LiveGameBanner from "../features/gameMaker/components/LiveGameBanner";
 import { toast, confirmDialog } from "../context/FeedbackContext";
 import { db } from "../firebase/config";
 import { collection, query, where, getDocs, doc, getDoc, setDoc, updateDoc, deleteDoc } from "firebase/firestore";
-import { cachedQuery, invalidateCache } from "../utils/firestoreCache";
+import { cachedQuery, cachedView, invalidateCache } from "../utils/firestoreCache";
+import {
+  getTermSessionCutoffYmd,
+  runDateScopedQueryWithFallback
+} from "../utils/sessionQueryUtils";
 import { formatStudentName, formatDisplayName, formatTime12Hour, formatDaysShort } from "../utils/helpers";
 import { isMediaWorkerConfigured, uploadMediaToR2, importImageUrlToR2, deleteMediaFromR2 } from "../utils/mediaUploadService";
 import { extractFilesFromClipboardData } from "../utils/imageSearchUtils";
@@ -88,6 +92,44 @@ import {
 
 const MAX_DIARY_IMAGES = 3;
 
+let studentSessionsDateIndexReady = true;
+
+function buildStudentSessionQueryMeta(currentUser) {
+  const enrolledClasses = Array.isArray(currentUser?.enrolledClasses)
+    ? currentUser.enrolledClasses
+    : [];
+
+  const classIdVariants = Array.from(
+    new Set(
+      enrolledClasses
+        .flatMap((tag) => {
+          const slug = tag.includes("_") ? tag.split("_").slice(1).join("_") : tag;
+          return [tag, slug];
+        })
+        .filter(Boolean)
+    )
+  );
+
+  const teacherIds = [
+    ...new Set(
+      enrolledClasses
+        .filter((tag) => tag.includes("_"))
+        .map((tag) => tag.split("_")[0])
+    )
+  ];
+  if (Array.isArray(currentUser?.enrolledTeachers)) {
+    currentUser.enrolledTeachers.forEach((id) => {
+      if (id) teacherIds.push(id);
+    });
+  }
+  if (currentUser?.teacherId && currentUser.teacherId !== "unassigned") {
+    teacherIds.push(currentUser.teacherId);
+  }
+  const uniqueTeacherIds = [...new Set(teacherIds)].filter(Boolean);
+
+  return { enrolledClasses, classIdVariants, uniqueTeacherIds };
+}
+
 export default function StudentDashboard() {
   const { user, refreshUser } = useAuth();
   const navigate = useNavigate();
@@ -121,6 +163,7 @@ export default function StudentDashboard() {
   const [teacherProfilesMap, setTeacherProfilesMap] = useState({});
   const [classroomViewMode, setClassroomViewMode] = useState("today"); // "today" | "all"
   const [attendanceScope, setAttendanceScope] = useState("TERM"); // "TERM" | "ALL"
+  const [hasFullStudentSessions, setHasFullStudentSessions] = useState(false);
   const [showPin, setShowPin] = useState(false);
   const [isUploadingAvatar, setIsUploadingAvatar] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
@@ -162,6 +205,65 @@ export default function StudentDashboard() {
   const userRef = useRef(user);
   userRef.current = user;
   const studentUid = user?.id;
+  const academicCalendarRef = useRef(academicCalendar);
+  academicCalendarRef.current = academicCalendar;
+  const attendanceScopeRef = useRef(attendanceScope);
+  attendanceScopeRef.current = attendanceScope;
+
+  useEffect(() => {
+    setHasFullStudentSessions(false);
+  }, [studentUid]);
+
+  const fetchFullStudentSessions = useCallback(
+    async (uid, classIdVariants, uniqueTeacherIds, forceRefresh = false) => {
+      return cachedQuery(
+        `student_sessions_${uid}`,
+        async () => {
+          const sessionDocMap = new Map();
+          const byClass = new Map();
+          if (classIdVariants.length > 0) {
+            for (let i = 0; i < classIdVariants.length; i += 10) {
+              const chunk = classIdVariants.slice(i, i + 10);
+              const snap = await getDocs(
+                query(collection(db, "sessions"), where("classId", "in", chunk))
+              );
+              snap.docs.forEach((d) => {
+                const data = { id: d.id, ...d.data() };
+                // Retain the exact query result for classroom and vocab views.
+                // Those pages apply their own legacy teacher filters.
+                if (!byClass.has(data.classId)) byClass.set(data.classId, []);
+                byClass.get(data.classId).push(data);
+                if (
+                  uniqueTeacherIds.length === 0 ||
+                  !data.teacherId ||
+                  uniqueTeacherIds.includes(data.teacherId)
+                ) {
+                  sessionDocMap.set(d.id, data);
+                }
+              });
+            }
+          } else if (uniqueTeacherIds.length > 0) {
+            const snap = await getDocs(
+              query(
+                collection(db, "sessions"),
+                where("teacherId", "in", uniqueTeacherIds.slice(0, 10))
+              )
+            );
+            snap.docs.forEach((d) => {
+              sessionDocMap.set(d.id, { id: d.id, ...d.data() });
+            });
+          }
+          return {
+            sessions: Array.from(sessionDocMap.values()),
+            byClass,
+            variants: new Set(classIdVariants)
+          };
+        },
+        { forceRefresh }
+      );
+    },
+    []
+  );
 
   const loadStudentDashboard = useCallback(
     async (forceRefresh = false) => {
@@ -176,37 +278,11 @@ export default function StudentDashboard() {
 
       try {
         const uid = currentUser.id;
-        const enrolledClasses = Array.isArray(currentUser.enrolledClasses)
-          ? currentUser.enrolledClasses
-          : [];
-
-        const classIdVariants = Array.from(
-          new Set(
-            enrolledClasses
-              .flatMap((tag) => {
-                const slug = tag.includes("_") ? tag.split("_").slice(1).join("_") : tag;
-                return [tag, slug];
-              })
-              .filter(Boolean)
-          )
-        );
-
-        const teacherIds = [
-          ...new Set(
-            enrolledClasses
-              .filter((tag) => tag.includes("_"))
-              .map((tag) => tag.split("_")[0])
-          )
-        ];
-        if (Array.isArray(currentUser.enrolledTeachers)) {
-          currentUser.enrolledTeachers.forEach((id) => {
-            if (id) teacherIds.push(id);
-          });
-        }
-        if (currentUser.teacherId && currentUser.teacherId !== "unassigned") {
-          teacherIds.push(currentUser.teacherId);
-        }
-        const uniqueTeacherIds = [...new Set(teacherIds)].filter(Boolean);
+        const {
+          enrolledClasses,
+          classIdVariants,
+          uniqueTeacherIds
+        } = buildStudentSessionQueryMeta(currentUser);
 
         // 1. Cached Student Diaries (supports Today + Consistency Streak + Past Feedback Drawer)
         const diariesPromise = cachedQuery(
@@ -220,53 +296,70 @@ export default function StudentDashboard() {
           { forceRefresh }
         );
 
-        // 2. Sessions scoped strictly to enrolled classId variants (fallback only if no classIdVariants)
-        if (forceRefresh) invalidateCache(`class_sessions_${uid}_`);
-        const sessionsPromise = cachedQuery(
-          `student_sessions_${uid}`,
-          async () => {
-            const sessionDocMap = new Map();
-            const byClass = new Map();
-            if (classIdVariants.length > 0) {
-              for (let i = 0; i < classIdVariants.length; i += 10) {
-                const chunk = classIdVariants.slice(i, i + 10);
-                const snap = await getDocs(
-                  query(collection(db, "sessions"), where("classId", "in", chunk))
-                );
-                snap.docs.forEach((d) => {
-                  const data = { id: d.id, ...d.data() };
-                  // Retain the exact query result for classroom and vocab views.
-                  // Those pages apply their own legacy teacher filters.
-                  if (!byClass.has(data.classId)) byClass.set(data.classId, []);
-                  byClass.get(data.classId).push(data);
-                  if (
-                    uniqueTeacherIds.length === 0 ||
-                    !data.teacherId ||
-                    uniqueTeacherIds.includes(data.teacherId)
-                  ) {
-                    sessionDocMap.set(d.id, data);
-                  }
-                });
-              }
-            } else if (uniqueTeacherIds.length > 0) {
-              const snap = await getDocs(
-                query(
-                  collection(db, "sessions"),
-                  where("teacherId", "in", uniqueTeacherIds.slice(0, 10))
-                )
+        // 2. Sessions scoped strictly to Active Term by default; upgrade to full year on demand
+        if (forceRefresh) {
+          invalidateCache(`class_sessions_${uid}_`);
+          invalidateCache(`student_sessions_${uid}`);
+        }
+        const cutoffYmd = getTermSessionCutoffYmd(academicCalendarRef.current, todayStr);
+        const cachedFull = !forceRefresh ? cachedView(`student_sessions_${uid}`, (v) => v) : undefined;
+        const sessionsPromise =
+          cachedFull ||
+          attendanceScopeRef.current === "ALL" ||
+          !cutoffYmd ||
+          classIdVariants.length === 0
+            ? fetchFullStudentSessions(uid, classIdVariants, uniqueTeacherIds, forceRefresh).then(
+                (full) => ({ data: full.sessions, isFullHistory: true })
+              )
+            : cachedQuery(
+                `student_sessions_${uid}_term_${cutoffYmd}`,
+                () =>
+                  runDateScopedQueryWithFallback({
+                    indexAvailable: studentSessionsDateIndexReady,
+                    runScoped: async () => {
+                      const sessionDocMap = new Map();
+                      for (let i = 0; i < classIdVariants.length; i += 10) {
+                        const chunk = classIdVariants.slice(i, i + 10);
+                        const snap = await getDocs(
+                          query(
+                            collection(db, "sessions"),
+                            where("classId", "in", chunk),
+                            where("date", ">=", cutoffYmd)
+                          )
+                        );
+                        snap.docs.forEach((d) => {
+                          const data = { id: d.id, ...d.data() };
+                          if (
+                            uniqueTeacherIds.length === 0 ||
+                            !data.teacherId ||
+                            uniqueTeacherIds.includes(data.teacherId)
+                          ) {
+                            sessionDocMap.set(d.id, data);
+                          }
+                        });
+                      }
+                      return Array.from(sessionDocMap.values());
+                    },
+                    runFull: async () => {
+                      const full = await fetchFullStudentSessions(
+                        uid,
+                        classIdVariants,
+                        uniqueTeacherIds,
+                        forceRefresh
+                      );
+                      return full.sessions;
+                    },
+                    onIndexMissing: () => {
+                      studentSessionsDateIndexReady = false;
+                    }
+                  }),
+                { forceRefresh }
               );
-              snap.docs.forEach((d) => {
-                sessionDocMap.set(d.id, { id: d.id, ...d.data() });
-              });
-            }
-            return { sessions: Array.from(sessionDocMap.values()), byClass, variants: new Set(classIdVariants) };
-          },
-          { forceRefresh }
-        );
 
         // The dashboard only shows today's vocabulary and published task indicators.
-        const vocabSubsPromise = sessionsPromise.then(({sessions}) => {
-          if (!sessions.some(s => s.date === todayStr && s.vocabularyWords?.length)) return [];
+        const vocabSubsPromise = sessionsPromise.then((res) => {
+          const list = Array.isArray(res?.data) ? res.data : [];
+          if (!list.some((s) => s.date === todayStr && s.vocabularyWords?.length)) return [];
           return cachedQuery(
             `student_vocab_subs_${uid}`,
             async () => {
@@ -359,7 +452,8 @@ export default function StudentDashboard() {
         );
         setAllDiaries(sortedDiaries);
         setTodayDiary(sortedDiaries.find((d) => d.date === todayStr) || null);
-        setAllSessionsList(fetchedSessions.sessions);
+        setAllSessionsList(fetchedSessions?.data || []);
+        setHasFullStudentSessions(Boolean(fetchedSessions?.isFullHistory));
         setTodayVocabSubmissions(vocabSubs);
         setAllTasks(tasksListData);
         setMyTaskSubmissions(taskSubsData);
@@ -371,12 +465,33 @@ export default function StudentDashboard() {
         setIsRefreshing(false);
       }
     },
-    [studentUid, todayStr]
+    [studentUid, todayStr, fetchFullStudentSessions]
   );
 
   useEffect(() => {
     loadStudentDashboard(false);
   }, [loadStudentDashboard]);
+
+  // Lazy-load full-year sessions only when the student switches Attendance Snapshot to "All Year"
+  useEffect(() => {
+    if (attendanceScope !== "ALL" || hasFullStudentSessions || !studentUid) return;
+    const currentUser = userRef.current;
+    if (!currentUser?.id) return;
+    let alive = true;
+    const { classIdVariants, uniqueTeacherIds } = buildStudentSessionQueryMeta(currentUser);
+    fetchFullStudentSessions(studentUid, classIdVariants, uniqueTeacherIds, false)
+      .then((full) => {
+        if (!alive) return;
+        setAllSessionsList(full.sessions || []);
+        setHasFullStudentSessions(true);
+      })
+      .catch((err) => {
+        console.warn("Could not load full-year student sessions:", err);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [attendanceScope, hasFullStudentSessions, studentUid, fetchFullStudentSessions]);
 
   const attendanceStats = useMemo(
     () =>

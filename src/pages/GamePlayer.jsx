@@ -5,7 +5,7 @@ import "../features/gameMaker/components/classic.css";
 import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { ArrowLeft, Check, Circle, Diamond, Lock, Square, Triangle, Trophy } from "lucide-react";
-import { doc, onSnapshot } from "firebase/firestore";
+import { doc, getDoc } from "firebase/firestore";
 import { useAuth } from "../context/AuthContext";
 import { db } from "../firebase/config";
 import RichTextDisplay from "../components/RichTextDisplay";
@@ -56,7 +56,7 @@ function Tile({ q, i, selected, ...props }) {
   </button>;
 }
 
-function AnswerRound({ id, uid, session: s, offset, offline, onLock }) {
+function AnswerRound({ id, uid, session: s, offset, offline, onLock, isFreshRound = false }) {
   const q = s.activeQuestion;
   const [now, setNow] = useState(Date.now);
   const [saved, setSaved] = useState(null);
@@ -76,12 +76,21 @@ function AnswerRound({ id, uid, session: s, offset, offline, onLock }) {
 
   useEffect(() => {
     if (!eligible) return;
+    if (isFreshRound) {
+      setSaved([]);
+      return;
+    }
+    let alive = true;
     const ref = doc(db, "gameSessions", id, "answers", s.qIndex + "_" + uid);
-    return onSnapshot(ref, { includeMetadataChanges: true }, snap => {
-      if (snap.metadata.fromCache || snap.metadata.hasPendingWrites) return;
-      setSaved(selections(snap.data()));
-    }, () => setError("Couldn’t check your answer. Refresh to reconnect."));
-  }, [id, uid, s.qIndex, eligible]);
+    getDoc(ref)
+      .then(snap => {
+        if (alive) setSaved(snap.exists() ? selections(snap.data()) : []);
+      })
+      .catch(() => {
+        if (alive) setError("Couldn’t check your answer. Refresh to reconnect.");
+      });
+    return () => { alive = false; };
+  }, [id, uid, s.qIndex, eligible, isFreshRound]);
 
   useEffect(() => {
     if (closed) return;
@@ -188,8 +197,29 @@ function Player({id,uid}) {
 
 export function PlayerScreen({id,uid,state,Round=AnswerRound}) {
   const { session, me, players, offline, failure } = state;
+  const seenPhaseRef = useRef({ initialized: false, lastQIndex: -1, freshQIndex: -1 });
+  useEffect(() => {
+    if (!session) return;
+    const cur = session.qIndex ?? -1;
+    if (!seenPhaseRef.current.initialized) {
+      seenPhaseRef.current = {
+        initialized: true,
+        lastQIndex: cur,
+        freshQIndex: session.phase === "lobby" ? -1 : -999
+      };
+      return;
+    }
+    if (cur !== seenPhaseRef.current.lastQIndex) {
+      if (cur > seenPhaseRef.current.lastQIndex) {
+        seenPhaseRef.current.freshQIndex = cur;
+      }
+      seenPhaseRef.current.lastQIndex = cur;
+    }
+  }, [session]);
+  const isFreshRound = Boolean(session && seenPhaseRef.current.freshQIndex === session.qIndex);
+  const roundState = { ...state, isFreshRound };
   if(session?.mode==="speed_race"&&!failure)
-    return <Suspense fallback={<p>Opening Turbo Trails…</p>}><Turbo id={id} uid={uid} {...state} Round={AnswerRound}/></Suspense>;
+    return <Suspense fallback={<p>Opening Turbo Trails…</p>}><Turbo id={id} uid={uid} {...roundState} Round={AnswerRound}/></Suspense>;
   return <main className="min-h-dvh bg-linear-to-b from-indigo-950 to-slate-950 px-4 py-5 text-white sm:p-8" data-battle={!!session?.teamState}>
     <div className={"mx-auto wrap-anywhere "+(session?.teamState?"max-w-[1600px] space-y-3":"max-w-3xl space-y-7 classic-quiz")}>
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-white/15 pb-4">
@@ -199,8 +229,8 @@ export function PlayerScreen({id,uid,state,Round=AnswerRound}) {
       {failure ? <div className="space-y-4 text-center"><p role="alert">{failure}</p><button className={button} onClick={() => window.location.reload()}>Retry</button></div>
         : !session ? <p role="status">Joining your game…</p> : <>
           {offline && <p role="status" className="text-center text-amber-200">Reconnecting…</p>}
-          {session.teamState?<Suspense fallback={<p>Opening Castle Clash…</p>}><BattleStudent id={id} uid={uid} {...state} Round={Round} Results={Results}/></Suspense>:session.phase === "lobby" ? <Lobby me={me} players={players} />
-            : session.phase === "question" ? <Round key={session.qIndex} id={id} uid={uid} {...state} />
+          {session.teamState?<Suspense fallback={<p>Opening Castle Clash…</p>}><BattleStudent id={id} uid={uid} {...roundState} Round={Round} Results={Results}/></Suspense>:session.phase === "lobby" ? <Lobby me={me} players={players} />
+            : session.phase === "question" ? <Round key={session.qIndex} id={id} uid={uid} {...roundState} />
             : <Results key={session.phase} session={session} uid={uid} players={players} />}
         </>}
     </div>

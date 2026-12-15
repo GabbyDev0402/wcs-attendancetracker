@@ -1,5 +1,6 @@
 import { collection, doc, getDocFromServer, getDocsFromServer, query, runTransaction,
   serverTimestamp, setDoc, Timestamp, where } from "firebase/firestore";
+import { invalidateCache } from "../../../utils/firestoreCache.js";
 import { GAME_LIMITS, GAME_SCHEMA_VERSION, GAME_TYPE } from "../constants.js";
 import { validateQuiz } from "../utils/gameValidation.js";
 import { modeFields, balance, scoreMode, joinOrder } from "../utils/modes.js";
@@ -104,11 +105,20 @@ export async function hostAction(db, hostId, session, action, studentId, live) {
       joined = enrolledPlayers(roster, snapshot.docs.map(d => d.data()));
     }
   }
-  // Only read the final answer set after the server has acknowledged closing.
-  if (action === "score" && session.closedAt)
-    answers = await getDocsFromServer(currentAnswers(ref, session.qIndex));
+  // Reuse complete live answer snapshots when all eligible students answered; otherwise query server.
+  if (action === "score" && session.closedAt) {
+    const canReuseLiveAnswers =
+      source?.answers?.qIndex === session.qIndex &&
+      Array.isArray(source.answers.docs) &&
+      Array.isArray(session.eligiblePlayerIds) &&
+      session.eligiblePlayerIds.length > 0 &&
+      source.answers.docs.length >= session.eligiblePlayerIds.length;
+    answers = canReuseLiveAnswers
+      ? { docs: source.answers.docs.map(item => ({ data: () => item })) }
+      : await getDocsFromServer(currentAnswers(ref, session.qIndex));
+  }
 
-  return runTransaction(db, async tx => {
+  const txResult = await runTransaction(db, async tx => {
     const s = (await tx.get(ref)).data();
     if (s?.hostId !== hostId || s.status !== "active" || s.version !== session.version)
       throw Object.assign(new Error("Session changed. Check the current host screen."), { code: "stale-session" });
@@ -171,4 +181,8 @@ export async function hostAction(db, hostId, session, action, studentId, live) {
       return update(scoreMode(s, scoreRound(s, questions[s.qIndex], answers.docs.map(d => d.data()))));
     throw new Error("This action is no longer available.");
   });
+  if (action === "finish") {
+    invalidateCache("game-history:");
+  }
+  return txResult;
 }
