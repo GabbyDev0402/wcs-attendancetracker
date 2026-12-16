@@ -33,13 +33,13 @@ import {
 import { cachedQuery, invalidateCache } from "../utils/firestoreCache";
 import { useAuth } from "../context/AuthContext";
 import { toast, confirmDialog } from "../context/FeedbackContext";
+import StudentAvatar from "../components/StudentAvatar";
 import {
   formatStudentName,
   formatDisplayName,
   formatFriendlyDate,
   getDateTileParts,
   formatTime12Hour,
-  getStudentInitials,
   shiftYmdDate,
   getCompactDayPills
 } from "../utils/helpers";
@@ -4822,9 +4822,10 @@ export default function ClassDashboard() {
                       <tr key={student.id} className="hover:bg-slate-50/20 dark:hover:bg-slate-800/30">
                         <td className="px-6 py-4">
                           <div className="flex items-center space-x-3">
-                            <div className="h-8 w-8 rounded-full bg-brand-50 dark:bg-brand-900/30 border border-brand-200/80 dark:border-brand-800 flex items-center justify-center font-bold text-brand-700 dark:text-brand-400 uppercase">
-                              {getStudentInitials(student)}
-                            </div>
+                            <StudentAvatar
+                              student={student}
+                              fallbackClassName="bg-brand-50 dark:bg-brand-900/30 border border-brand-200/80 dark:border-brand-800 text-brand-700 dark:text-brand-400 text-xs"
+                            />
                             <div>
                               <div className="font-bold text-slate-800 dark:text-slate-100">{formatStudentName(student)}</div>
                             </div>
@@ -5049,9 +5050,7 @@ export default function ClassDashboard() {
                             className="px-4 sm:px-5 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors"
                           >
                             <div className="flex items-center space-x-3 min-w-0">
-                              <div className="h-8 w-8 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center font-bold text-xs text-slate-600 dark:text-slate-300 uppercase shrink-0">
-                                {getStudentInitials(student)}
-                              </div>
+                              <StudentAvatar student={student} />
                               <span className="text-sm font-bold text-slate-800 dark:text-slate-100 truncate">
                                 {formatStudentName(student)}
                               </span>

@@ -19,7 +19,12 @@ const shapes = [Triangle, Diamond, Circle, Square];
 const button = "inline-flex items-center justify-center gap-2 rounded-xl bg-white px-6 py-3 font-bold text-indigo-950 enabled:cursor-pointer disabled:opacity-50";
 
 function content(value, rich) {
-  return rich ? <RichTextDisplay content={quizHtml(value)} className="[&_*]:!text-inherit" /> : value;
+  return rich ? (
+    <RichTextDisplay
+      content={quizHtml(value)}
+      className="!text-white !text-[length:inherit] !leading-snug [&_*]:!text-inherit [&_*]:!text-[length:inherit] [&_*]:!leading-snug [&>p]:my-1.5 [&>p:first-child]:mt-0 [&>p:last-child]:mb-0"
+    />
+  ) : value;
 }
 
 function Avatar({ player }) {
@@ -42,12 +47,12 @@ function Lobby({ me, players }) {
   </section>;
 }
 
-function Tile({ q, i, selected, ...props }) {
+function Tile({ q, i, selected, dimmed = false, ...props }) {
   const Shape = shapes[i];
   const image = q.optionImages?.[i];
   return <button {...props} aria-pressed={selected}
-    className={`${colors[i]} quiz-tile relative flex min-h-24 w-full flex-col items-start gap-2 rounded-2xl p-3 text-left text-lg font-bold shadow-md transition-transform enabled:cursor-pointer enabled:hover:brightness-110 enabled:active:scale-95 focus-visible:outline-4 focus-visible:outline-cyan-300 sm:min-h-32 sm:flex-row sm:items-center sm:gap-3 sm:p-4 sm:text-xl ${selected ? "ring-4 ring-white" : ""}`}>
-    <span className="flex shrink-0 items-center gap-2 sm:flex-col sm:gap-1"><Shape aria-hidden size={22} fill="currentColor" />{"ABCD"[i]}</span>
+    className={`${colors[i]} quiz-tile relative flex min-h-24 w-full flex-col items-start gap-2.5 rounded-2xl p-3.5 text-left text-lg font-bold leading-snug text-white shadow-md transition-all enabled:cursor-pointer enabled:hover:brightness-110 enabled:active:scale-95 focus-visible:outline-4 focus-visible:outline-cyan-300 sm:min-h-32 sm:flex-row sm:items-center sm:gap-3.5 sm:p-4 sm:text-xl ${selected ? "ring-4 ring-white" : dimmed ? "opacity-55" : ""}`}>
+    <span className="flex shrink-0 items-center gap-2 rounded-xl bg-black/20 px-2.5 py-1.5 text-sm font-extrabold sm:flex-col sm:gap-1 sm:px-3 sm:py-2"><Shape aria-hidden size={20} fill="currentColor" />{"ABCD"[i]}</span>
     <div className="min-w-0 w-full space-y-2 sm:flex-1">
       {image && <img src={image.url} alt={image.alt} className="mx-auto max-h-36 rounded-lg object-contain" />}
       {content(q.options[i], q.richText)}
@@ -125,22 +130,31 @@ function AnswerRound({ id, uid, session: s, offset, offline, onLock, isFreshRoun
 export function AnswerPanel({s, offset, closed, left, duration, locked, busy, saved, choices, disabled, choose, error, send}){
   const q=s.activeQuestion;
   const multi=q.type==="multi_select";
+  const activeChoices = locked ? saved : choices;
   return <section className="space-y-5 text-center">
     <div className="flex items-center justify-between gap-3 font-semibold">
-      <span>Question {s.qIndex + 1} of {s.questionCount}</span><span>{q.points} pts</span>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="rounded-full bg-white/10 px-3 py-1 text-sm text-indigo-100">Question {s.qIndex + 1} of {s.questionCount}</span>
+        <span className="rounded-full bg-white/10 px-3 py-1 text-sm text-indigo-100">{q.points} pts</span>
+      </div>
       <span role="timer" className="text-2xl tabular-nums" data-urgent={left<=5000}>{offset === null ? "…" : closed ? 0 : Math.ceil(left / 1000)}s</span>
     </div>
     <div className="h-2 overflow-hidden rounded-full bg-white/15"><div className={`h-full transition-all ${left <= 5000 ? "bg-rose-400" : "bg-teal-300"}`} style={{ width: closed ? 0 : left / duration * 100 + "%" }} /></div>
-    <div className="font-heading text-2xl font-bold sm:text-3xl">
-      {q.prompt === null ? "Look at your teacher’s screen" : content(q.prompt, q.richText)}
+    <div className="rounded-2xl border border-white/15 bg-slate-900/75 px-5 py-6 shadow-xl sm:px-8 sm:py-7">
+      <div className="font-heading text-2xl font-bold leading-snug text-white sm:text-3xl md:text-4xl">
+        {q.prompt === null ? "Look at your teacher’s screen" : content(q.prompt, q.richText)}
+      </div>
+      {q.image && <img className="mx-auto mt-4 max-h-56 rounded-xl object-contain sm:max-h-64" alt={q.image.alt} src={q.image.url} />}
     </div>
-    {q.image && <img className="mx-auto max-h-44 rounded-xl object-contain" alt={q.image.alt} src={q.image.url} />}
     <p role="status" className="font-semibold text-teal-200">
       {locked ? <>{!s.mode&&<Check aria-hidden className="classic-check"/>}Answer locked in</> : busy ? "Submitting…" : closed ? "Time’s up. Waiting for results…" :
         saved === null || offset === null ? "Connecting…" : multi ? "Select all that apply, then submit." : "Tap once to submit your answer."}
     </p>
     <div className={`grid gap-4 sm:grid-cols-2 ${q.options.every(v => v.replace(/<[^>]+>/g, "").length <= 16) ? "min-[360px]:grid-cols-2" : ""}`}>
-      {q.options.map((_, i) => <Tile key={i} q={q} i={i} disabled={disabled} selected={(locked ? saved : choices).includes(i)} onClick={() => choose(i)} />)}
+      {q.options.map((_, i) => {
+        const isSelected = activeChoices.includes(i);
+        return <Tile key={i} q={q} i={i} disabled={disabled} selected={isSelected} dimmed={locked && !isSelected} onClick={() => choose(i)} />;
+      })}
     </div>
     {error && !locked && <p role="alert" className="text-amber-200">{error}</p>}
     {multi && !locked && !closed && <button className={button + " sticky bottom-3 shadow-lg disabled:static"} disabled={disabled || !choices.length} onClick={() => send(choices)}>

@@ -153,6 +153,22 @@ export const getStudentInitials = (student) => {
 };
 
 /**
+ * Return the student's uploaded profile photo URL, ignoring default Dicebear avatars.
+ */
+export const getStudentPhotoUrl = (student) => {
+  if (!student) return "";
+  const candidates = [student.photoURL, student.avatar];
+  for (const candidate of candidates) {
+    if (typeof candidate !== "string") continue;
+    const trimmed = candidate.trim();
+    if (trimmed && !trimmed.includes("api.dicebear.com")) {
+      return trimmed;
+    }
+  }
+  return "";
+};
+
+/**
  * Shift a YYYY-MM-DD date string by `deltaDays` using UTC date math (zero timezone drift).
  */
 export const shiftYmdDate = (ymdStr, deltaDays = 0) => {
