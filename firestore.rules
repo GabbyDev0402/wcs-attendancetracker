@@ -377,22 +377,24 @@ service cloud.firestore {
         && image.key.size() <= 512 && image.key.matches('task-media/.+')
         && image.alt is string && image.alt.size() <= 240);
     }
-    function validChoice(q, i) {
-      let image = q.get('optionImages', [null, null, null, null])[i];
-      return validImage(image) && text(q.options[i], q.get('richText', false) ? 12000 : 160)
-        && (image != null || q.options[i].size() > 0);
+    function validChoice(opt, image, optMax) {
+      return validImage(image) && text(opt, optMax) && (image != null || opt.size() > 0);
     }
     function validPublicQuestion(q, index) {
+      let rich = q.get('richText', false);
+      let optMax = rich ? 12000 : 160;
+      let hasImgs = 'optionImages' in q;
       return q.keys().hasOnly(['index', 'type', 'prompt', 'image', 'options', 'durationSec', 'points', 'richText', 'optionImages'])
         && q.index == index && q.type in ['multiple_choice', 'true_false', 'multi_select']
-        && q.get('richText', false) is bool
-        && (q.prompt == null || text(q.prompt, q.get('richText', false) ? 12000 : 500)) && validImage(q.image)
+        && rich is bool
+        && (q.prompt == null || text(q.prompt, rich ? 12000 : 500)) && validImage(q.image)
         && listSize(q.options, 4) && q.options.size() >= 2
         && (q.type != 'true_false' || q.options.size() == 2)
-        && (!('optionImages' in q) || (q.optionImages is list && q.optionImages.size() == q.options.size()))
-        && validChoice(q, 0) && validChoice(q, 1)
-        && (q.options.size() < 3 || validChoice(q, 2))
-        && (q.options.size() < 4 || validChoice(q, 3))
+        && (!hasImgs || (q.optionImages is list && q.optionImages.size() == q.options.size()))
+        && validChoice(q.options[0], hasImgs ? q.optionImages[0] : null, optMax)
+        && validChoice(q.options[1], hasImgs ? q.optionImages[1] : null, optMax)
+        && (q.options.size() < 3 || validChoice(q.options[2], hasImgs ? q.optionImages[2] : null, optMax))
+        && (q.options.size() < 4 || validChoice(q.options[3], hasImgs ? q.optionImages[3] : null, optMax))
         && q.durationSec in [10, 20, 30, 60] && q.points in [0, 1000, 2000];
     }
     function validSelections(values, n) {
@@ -402,8 +404,9 @@ service cloud.firestore {
     }
     function validResult(result, q) {
       let multi = q.type == 'multi_select';
-      return exact(result, ['index', 'correctIndex', 'distribution', 'answeredIds', 'correctIds',
-        'answeredCount', 'correctCount', 'eligibleCount'].concat(multi ? ['correctIndices'] : []))
+      let fields = ['index', 'correctIndex', 'distribution', 'answeredIds', 'correctIds',
+        'answeredCount', 'correctCount', 'eligibleCount'].concat(multi ? ['correctIndices'] : []);
+      return result is map && result.keys().hasOnly(fields) && result.keys().size() == fields.size()
         && result.index == q.index && (multi ? (result.correctIndex == null &&
           validSelections(result.correctIndices, q.options.size()) && result.correctIndices.size() >= 2)
           : count(result.correctIndex, q.options.size() - 1))
@@ -413,46 +416,72 @@ service cloud.firestore {
         && count(result.eligibleCount, 50) && result.correctCount <= result.answeredCount
         && result.answeredCount <= result.eligibleCount;
     }
+    function validArchivedQuestion(q, index) {
+      return q is map
+        && q.keys().hasOnly(['index', 'type', 'prompt', 'image', 'options', 'durationSec', 'points', 'richText', 'optionImages'])
+        && q.index == index && q.type in ['multiple_choice', 'true_false', 'multi_select']
+        && (q.prompt == null || text(q.prompt, 12000))
+        && listSize(q.options, 4) && q.options.size() >= 2
+        && q.durationSec in [10, 20, 30, 60] && q.points in [0, 1000, 2000];
+    }
+    function validTeams(s) {
+      return s.teamState is map && s.teamState.size() <= 50
+        && s.teamState.values().hasOnly(s.modeSettings.count == 2 ? [0,1] : (s.modeSettings.count == 3 ? [0,1,2] : [0,1,2,3]));
+    }
     function validSession(data) {
       let settings = data.settings;
-      return exact(data, ['schemaVersion', 'gameType', 'gameId', 'sourceRevision', 'hostId',
+      let mode = data.get('mode', '');
+      let fields = ['schemaVersion', 'gameType', 'gameId', 'sourceRevision', 'hostId',
         'classId', 'classTag', 'className', 'title', 'settings', 'status', 'phase', 'version',
         'questionCount', 'qIndex', 'activeQuestion', 'questionStartedAt', 'acceptingAnswers', 'closedAt',
         'eligiblePlayerIds', 'standings', 'result', 'accuracy', 'scoredThrough', 'createdAt',
-        'updatedAt', 'finishedAt', 'expiresAt'].concat(data.get('mode','') == '' ? [] :
-          (data.mode == 'speed_race' ? ['mode','modeSettings'] : ['mode','modeSettings','teamState'])))
-        && (!('mode' in data) || (data.modeSettings.max is int && data.modeSettings.max >= 0 &&
-          ((data.mode == 'speed_race' && (exact(data.modeSettings,['max']) ||
-            (exact(data.modeSettings,['max','trackId']) && data.modeSettings.trackId in ['island','volcano']))) ||
-           (data.mode == 'team_battle' && (exact(data.modeSettings,['count','max']) ||
-             (exact(data.modeSettings,['count','max','kingdoms']) &&
+        'updatedAt', 'finishedAt', 'expiresAt'].concat(mode == '' ? [] :
+          (mode == 'speed_race' ? ['mode', 'modeSettings'] : ['mode', 'modeSettings', 'teamState']));
+      return data is map && data.keys().hasOnly(fields)
+        && data.keys().size() == (mode == '' ? 28 : (mode == 'speed_race' ? 30 : 31))
+        && (!('mode' in data) || (data.modeSettings is map && data.modeSettings.max is int && data.modeSettings.max >= 0 &&
+          ((data.mode == 'speed_race' && data.modeSettings.keys().hasOnly(['max', 'trackId'])
+            && ('max' in data.modeSettings)
+            && (!('trackId' in data.modeSettings) || data.modeSettings.trackId in ['island', 'volcano'])) ||
+           (data.mode == 'team_battle' && data.modeSettings.keys().hasOnly(['count', 'max', 'kingdoms'])
+            && ('count' in data.modeSettings) && ('max' in data.modeSettings)
+            && data.modeSettings.count in [2,3,4] && data.modeSettings.count is int
+            && (!('kingdoms' in data.modeSettings) || (
               data.modeSettings.kingdoms is list && data.modeSettings.kingdoms.size() == data.modeSettings.count &&
               data.modeSettings.kingdoms.toSet().size() == data.modeSettings.count &&
-              data.modeSettings.kingdoms.hasOnly([0,1,2,3]))) &&
-            data.modeSettings.count in [2,3,4] && data.modeSettings.count is int && data.teamState == {}))))
+              data.modeSettings.kingdoms.hasOnly([0,1,2,3])))
+            && (data.status == 'finished' ? validTeams(data) : data.teamState == {})))))
         && data.schemaVersion == 1 && data.gameType == 'live_quiz'
         && nonempty(data.gameId, 128) && nonempty(data.hostId, 128)
         && data.sourceRevision is int && data.sourceRevision > 0
         && nonempty(data.classId, 180) && data.classTag == data.hostId + '_' + data.classId
         && nonempty(data.className, 240) && nonempty(data.title, 120)
-        && exact(settings, ['showQuestionsOnStudentScreens', 'shuffleOptions', 'soundEnabled'])
+        && settings is map && settings.keys().hasOnly(['showQuestionsOnStudentScreens', 'shuffleOptions', 'soundEnabled'])
+        && settings.keys().size() == 3
         && settings.showQuestionsOnStudentScreens is bool && settings.shuffleOptions is bool && settings.soundEnabled is bool
-        && data.status in ['active', 'finished', 'abandoned']
-        && data.phase in ['lobby', 'question', 'reveal', 'leaderboard', 'finished']
         && data.version is int && data.version > 0
-        && count(data.questionCount, 50) && data.questionCount > 0
-        && count(data.qIndex + 1, data.questionCount) && count(data.scoredThrough + 1, data.qIndex + 1)
-        && (data.activeQuestion == null || validPublicQuestion(data.activeQuestion, data.qIndex))
-        && (data.result == null || (data.phase in ['reveal', 'leaderboard', 'finished']
-          && validResult(data.result, data.activeQuestion)))
-        && (data.status == 'active' ? data.finishedAt == null : data.finishedAt == request.time)
-        && (data.status == 'finished') == (data.phase == 'finished')
+        && data.questionCount is int && data.questionCount >= 1 && data.questionCount <= 50
+        && data.qIndex is int && data.qIndex >= -1 && data.qIndex < data.questionCount
+        && data.scoredThrough is int && data.scoredThrough >= -1 && data.scoredThrough <= data.qIndex
+        && (data.activeQuestion == null || validArchivedQuestion(data.activeQuestion, data.qIndex))
+        && (data.result == null || (data.phase == 'finished'
+          && data.result is map && data.result.keys().hasOnly(['index', 'correctIndex', 'correctIndices',
+            'distribution', 'answeredIds', 'correctIds', 'answeredCount', 'correctCount', 'eligibleCount'])))
+        && data.createdAt is timestamp && data.updatedAt == request.time && data.expiresAt is timestamp
         && dateOrNull(data.questionStartedAt) && dateOrNull(data.closedAt)
         && data.acceptingAnswers is bool
-        && (!data.acceptingAnswers || (data.phase == 'question' && data.status == 'active'
-          && data.activeQuestion != null && data.questionStartedAt is timestamp && data.closedAt == null))
-        && listSize(data.eligiblePlayerIds, 50) && listSize(data.standings, 50) && listSize(data.accuracy, 50)
-        && data.createdAt is timestamp && data.updatedAt == request.time && data.expiresAt is timestamp;
+        && (data.status == 'active'
+          ? (data.phase in ['lobby', 'question', 'reveal', 'leaderboard'] && data.finishedAt == null
+            && (!data.acceptingAnswers || (data.phase == 'question' && data.activeQuestion != null
+              && data.questionStartedAt is timestamp && data.closedAt == null)))
+          : (data.status == 'finished'
+            ? (data.phase == 'finished' && !data.acceptingAnswers && data.finishedAt is timestamp
+              && data.finishedAt >= data.createdAt && data.finishedAt <= request.time)
+            : (data.status == 'abandoned' && data.phase in ['lobby', 'question', 'reveal', 'leaderboard']
+              && data.finishedAt == request.time)))
+        && data.eligiblePlayerIds is list && data.eligiblePlayerIds.size() <= 50
+        && data.standings is list && data.standings.size() <= 50
+        && data.accuracy is list && data.accuracy.size() <= 50;
     }
     function validLaunch(id, data) {
       let game = get(gamePath(data.gameId)).data;
@@ -468,12 +497,16 @@ service cloud.firestore {
         && data.expiresAt <= request.time + duration.value(4, 'h')
         && getAfter(lockPath(data.classTag)).data.sessionId == id && existsAfter(privatePath(id));
     }
+    function validArchivedReport(id, data) {
+      return enabledClass(data)
+        && data.qIndex >= 0
+        && data.scoredThrough == data.qIndex
+        && data.accuracy.size() == data.qIndex + 1
+        && data.expiresAt > request.time && data.expiresAt <= request.time + duration.value(30, 'd')
+        && existsAfter(privatePath(id));
+    }
     function changedOnly(before, after, fields) {
       return after.diff(before).affectedKeys().hasOnly(fields.concat(['version', 'updatedAt']));
-    }
-    function validTeams(s) {
-      return s.teamState is map && s.teamState.size() <= 50
-        && s.teamState.values().hasOnly(s.modeSettings.count == 2 ? [0,1] : (s.modeSettings.count == 3 ? [0,1,2] : [0,1,2,3]));
     }
     function opensQuestion(before, after) {
       return before.phase in ['lobby', 'leaderboard'] && after.phase == 'question'
@@ -559,8 +592,9 @@ service cloud.firestore {
     }
     function validPrivateQuiz(id, data) {
       let session = getAfter(sessionPath(id)).data;
-      return exact(data, ['questions', 'sourceRevision', 'createdAt', 'expiresAt'])
+      return exact(data, ['questions', 'sourceRevision', 'createdAt', 'expiresAt'].concat('players' in data ? ['players'] : []))
         && listSize(data.questions, 50) && data.questions.size() == session.questionCount
+        && (!('players' in data) || (session.status == 'finished' && listSize(data.players, 50)))
         && data.sourceRevision == session.sourceRevision && data.createdAt == request.time
         && data.expiresAt is timestamp && data.expiresAt >= session.expiresAt
         && data.expiresAt <= session.expiresAt + duration.value(24, 'h');
@@ -614,8 +648,12 @@ service cloud.firestore {
           && !exists(playerPath(id, request.auth.uid)))
         || administrator();
       allow list: if teacher(resource.data.hostId) || administrator();
-      allow create: if teacher(request.resource.data.hostId) && validSession(request.resource.data)
+      allow create: if request.resource.data.status == 'active'
+        && teacher(request.resource.data.hostId) && validSession(request.resource.data)
         && validLaunch(id, request.resource.data);
+      allow create: if request.resource.data.status == 'finished'
+        && teacher(request.resource.data.hostId) && validSession(request.resource.data)
+        && validArchivedReport(id, request.resource.data);
       allow update: if canUpdateSession(id, resource.data, request.resource.data);
 
       match /private/quiz {

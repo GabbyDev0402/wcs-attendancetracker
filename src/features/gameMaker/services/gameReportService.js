@@ -1,12 +1,42 @@
-import { collection, doc, getDocFromServer, getDocsFromServer, limit, orderBy, query, startAfter, where } from "firebase/firestore";
+import { collection, doc, limit, orderBy, query, startAfter, where } from "firebase/firestore";
 import { richTextToPlainPreview } from "../../../utils/richTextUtils.js";
+import { getDocsWithCacheFallback, getDocWithCacheFallback, isQuotaError } from "../utils/firestoreFallback.js";
+import { flushPendingReports, getPendingReport, listPendingReports } from "./gameReportOutbox.js";
 
 export async function reportPage(db, uid, cursor) {
-  const snapshot = await getDocsFromServer(query(collection(db, "gameSessions"),
-    where("hostId", "==", uid), where("status", "==", "finished"), orderBy("updatedAt", "desc"),
-    ...(cursor ? [startAfter(cursor)] : []), limit(25)));
-  return { rows: snapshot.docs.map(d => ({ ...d.data(), id: d.id })),
-    next: snapshot.size === 25 ? snapshot.docs.at(-1) : null };
+  if (!cursor) {
+    await flushPendingReports(db, uid).catch(() => {});
+  }
+  const pendingRows = !cursor
+    ? listPendingReports(uid).map((bundle) => ({ ...bundle.session, id: bundle.id, pendingSync: true }))
+    : [];
+
+  try {
+    const snapshot = await getDocsWithCacheFallback(
+      query(
+        collection(db, "gameSessions"),
+        where("hostId", "==", uid),
+        where("status", "==", "finished"),
+        orderBy("updatedAt", "desc"),
+        ...(cursor ? [startAfter(cursor)] : []),
+        limit(25),
+      ),
+    );
+    const firestoreRows = snapshot.docs.map((d) => ({ ...d.data(), id: d.id }));
+    const seen = new Set(pendingRows.map((r) => r.id));
+    const rows = !cursor
+      ? [...pendingRows, ...firestoreRows.filter((r) => !seen.has(r.id))]
+      : firestoreRows;
+    return {
+      rows,
+      next: snapshot.size === 25 ? snapshot.docs.at(-1) : null,
+    };
+  } catch (err) {
+    if (isQuotaError(err) && !cursor && pendingRows.length > 0) {
+      return { rows: pendingRows, next: null };
+    }
+    throw err;
+  }
 }
 
 export function accuracy(rows) {
@@ -36,12 +66,19 @@ export function summarize(session, players, questions) {
 }
 
 export async function loadReport(db, uid, id) {
+  const pending = getPendingReport(uid, id);
+  if (pending) {
+    return { ...summarize(pending.session, pending.players, pending.questions), pendingSync: true };
+  }
   const ref = doc(db, "gameSessions", id);
-  const session = (await getDocFromServer(ref)).data();
+  const session = (await getDocWithCacheFallback(ref)).data();
   if (session?.hostId !== uid || session.status !== "finished") throw new Error("This report is unavailable.");
-  const [players, quiz] = await Promise.all([getDocsFromServer(collection(ref, "players")),
-    getDocFromServer(doc(ref, "private", "quiz"))]);
-  return summarize(session, players.docs.map(d => d.data()), quiz.data()?.questions ?? []);
+  const quizSnap = await getDocWithCacheFallback(doc(ref, "private", "quiz"));
+  const quizData = quizSnap.data() || {};
+  const players = Array.isArray(quizData.players)
+    ? quizData.players
+    : (await getDocsWithCacheFallback(collection(ref, "players"))).docs.map((d) => d.data());
+  return summarize(session, players, quizData.questions ?? []);
 }
 
 export function reviewMistakes({ rounds, questions }) {

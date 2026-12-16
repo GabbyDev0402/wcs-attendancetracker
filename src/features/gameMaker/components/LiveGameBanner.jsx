@@ -1,14 +1,14 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowRight, Radio } from "lucide-react";
-import { db } from "../../../firebase/config";
+import { rtdb } from "../../../firebase/config";
 import { enrolledTags, watchClassGames } from "../services/gamePlayerService";
 
 function ClassGames({ membership }) {
   const [games, setGames] = useState([]);
   const [failed, setFailed] = useState(false);
   const [now, setNow] = useState(Date.now);
-  useEffect(() => watchClassGames(db, JSON.parse(membership), rows => {
+  useEffect(() => watchClassGames(rtdb, JSON.parse(membership), rows => {
     setNow(Date.now());
     setGames(rows);
   }, () => setFailed(true)), [membership]);

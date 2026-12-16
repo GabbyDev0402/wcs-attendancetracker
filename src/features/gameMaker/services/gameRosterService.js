@@ -1,5 +1,13 @@
-import { collection, doc, getDocFromServer, getDocsFromServer, query, where } from "firebase/firestore";
+import { collection, doc, query, where } from "firebase/firestore";
 import { formatStudentName } from "../../../utils/helpers.js";
+import {
+  getDocsWithCacheFallback,
+  getDocWithCacheFallback,
+  isQuotaError,
+  loadCachedRoster,
+  saveCachedAccess,
+  saveCachedRoster,
+} from "../utils/firestoreFallback.js";
 
 export const enrollmentQuery = (db, classTag) => query(
   collection(db, "users"),
@@ -8,11 +16,22 @@ export const enrollmentQuery = (db, classTag) => query(
 );
 
 export async function getGameRoster(db, teacherId, classTag) {
-  const access = (await getDocFromServer(doc(db, "gameClassAccess", classTag))).data();
-  if (!access?.enabled || access.teacherId !== teacherId) {
-    throw new Error("This class is unavailable in Game Maker.");
+  try {
+    const access = (await getDocWithCacheFallback(doc(db, "gameClassAccess", classTag))).data();
+    if (!access?.enabled || access.teacherId !== teacherId) {
+      throw new Error("This class is unavailable in Game Maker.");
+    }
+    saveCachedAccess(classTag, access);
+    const rows = rosterRows(await getDocsWithCacheFallback(enrollmentQuery(db, classTag)));
+    saveCachedRoster(classTag, rows);
+    return rows;
+  } catch (err) {
+    if (isQuotaError(err)) {
+      const cached = loadCachedRoster(classTag);
+      if (cached) return cached;
+    }
+    throw err;
   }
-  return rosterRows(await getDocsFromServer(enrollmentQuery(db, classTag)));
 }
 
 export function rosterRows(roster) {

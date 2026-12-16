@@ -1,18 +1,17 @@
 import {
-  collection, doc, getDocsFromServer, limit, orderBy, query, runTransaction,
+  collection, doc, limit, orderBy, query, runTransaction,
   serverTimestamp, startAfter, where,
 } from "firebase/firestore";
 import { invalidateCache } from "../../../utils/firestoreCache.js";
 import { normalizeGameTitle, validateQuiz } from "../utils/gameValidation.js";
 import { GAME_LIMITS, GAME_SCHEMA_VERSION, GAME_TYPE } from "../constants.js";
+import { getDocsWithCacheFallback, getDocWithCacheFallback, isQuotaError } from "../utils/firestoreFallback.js";
 
-export function loadQuiz(db, ownerId, id) {
+export async function loadQuiz(db, ownerId, id) {
   const ref = doc(db, "games", id);
-  return runTransaction(db, async (tx) => {
-    const metadata = (await tx.get(ref)).data();
+  const extract = (metadata, content) => {
     if (metadata?.ownerId !== ownerId || metadata.gameType !== GAME_TYPE ||
         metadata.schemaVersion !== GAME_SCHEMA_VERSION) throw new Error("This quiz is unavailable.");
-    const content = (await tx.get(doc(ref, "content", "quiz"))).data();
     if (content?.revision !== metadata.revision || content.schemaVersion !== GAME_SCHEMA_VERSION) {
       throw new Error("The saved questions are out of sync.");
     }
@@ -21,7 +20,21 @@ export function loadQuiz(db, ownerId, id) {
     const errors = validateQuiz(quiz);
     if (errors.length) throw new Error(errors[0]);
     return { quiz, revision, state };
-  });
+  };
+  try {
+    return await runTransaction(db, async (tx) => {
+      const metadata = (await tx.get(ref)).data();
+      const content = (await tx.get(doc(ref, "content", "quiz"))).data();
+      return extract(metadata, content);
+    });
+  } catch (err) {
+    if (!isQuotaError(err)) throw err;
+    const [metaSnap, contentSnap] = await Promise.all([
+      getDocWithCacheFallback(ref),
+      getDocWithCacheFallback(doc(ref, "content", "quiz")),
+    ]);
+    return extract(metaSnap.data(), contentSnap.data());
+  }
 }
 
 export async function saveQuiz(db, ownerId, id, expectedRevision, quiz, state) {
@@ -69,7 +82,7 @@ export async function fetchGames(db, ownerId, { search, subject, classTag }, cur
     filters.push(orderBy("updatedAt", "desc"));
   }
   if (cursor) filters.push(startAfter(cursor));
-  const snapshot = await getDocsFromServer(query(collection(db, "games"), ...filters, limit(pageSize + 1)));
+  const snapshot = await getDocsWithCacheFallback(query(collection(db, "games"), ...filters, limit(pageSize + 1)));
   return {
     games: snapshot.docs.slice(0, pageSize).map((item) => ({ ...item.data(), id: item.id })),
     next: snapshot.size > pageSize ? snapshot.docs[pageSize - 1] : null,

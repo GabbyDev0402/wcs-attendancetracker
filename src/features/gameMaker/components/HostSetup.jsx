@@ -1,24 +1,33 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { collection, onSnapshot, query, where } from "firebase/firestore";
+import { onValue, ref as rtdbRef } from "firebase/database";
 import { Radio, X } from "lucide-react";
-import { db } from "../../../firebase/config";
+import { db, rtdb } from "../../../firebase/config";
 import { GAME_MODES as modes } from "../gameRegistry";
 import { DEFAULT_GAME_SETTINGS } from "../constants";
 import { teams } from "../utils/modes";
 import { launchGame } from "../services/gameSessionService";
+import { isQuotaError, loadCachedAccess, saveCachedAccess } from "../utils/firestoreFallback";
+import { hydrateRtdbActiveGame } from "../utils/rtdbAdapter";
 
 export function ActiveLobbies({ hostId }) {
   const [games, setGames] = useState([]);
   const [error, setError] = useState(false);
   useEffect(() => {
-    const stop = onSnapshot(
-      query(collection(db, "activeGames"), where("hostId", "==", hostId)),
-      (snap) => setGames(snap.docs.map((d) => d.data())),
+    const stop = onValue(
+      rtdbRef(rtdb, `hostActiveGames/${hostId}`),
+      (snap) => {
+        setError(false);
+        const rows = Object.values(snap.val() || {})
+          .map(hydrateRtdbActiveGame)
+          .filter(Boolean);
+        setGames(rows);
+      },
       () => setError(true),
     );
     const timer = setInterval(
-      () => setGames((prev) => prev.filter((g) => g.expiresAt.toMillis() > Date.now())),
+      () => setGames((prev) => prev.filter((g) => g.expiresAt && g.expiresAt.toMillis() > Date.now())),
       30000,
     );
     return () => {
@@ -28,7 +37,7 @@ export function ActiveLobbies({ hostId }) {
   }, [hostId]);
   if (error) return <p role="alert">Couldn’t check for live games. Reload to reconnect.</p>;
   return games
-    .filter((g) => g.hostId === hostId && g.expiresAt.toMillis() > Date.now())
+    .filter((g) => g.hostId === hostId && g.expiresAt && g.expiresAt.toMillis() > Date.now())
     .map((g) => (
       <Link
         key={g.sessionId}
@@ -118,27 +127,46 @@ export default function HostSetup({ game, classes, hostId, close }) {
   useEffect(() => {
     if (!tag) return;
     // A missing document has no teacherId for the direct-read rule to check.
-    // This scoped query can return an empty result and observes admin repairs.
+    // This scoped query can return an empty result, observes admin repairs, and
+    // falls back to cached class access if Firestore read quota is exceeded.
     const owned = query(collection(db, "gameClassAccess"),
       where("teacherId", "==", hostId), where("classTag", "==", tag));
+    const applyAccess = (data, fromFallback = false) => {
+      const verified = Boolean(data?.enabled && data.teacherId === hostId && hostId + "_" + data.classId === tag);
+      if (verified && !fromFallback) saveCachedAccess(tag, data);
+      setAccess({
+        tag,
+        verified,
+        message: verified
+          ? fromFallback
+            ? "Class access verified (cached)"
+            : "Class access verified"
+          : data
+            ? "Class access is disabled. Ask your administrator to check for duplicate assignments."
+            : "Class access is pending. It syncs automatically when an administrator opens the dashboard.",
+      });
+    };
     return onSnapshot(
       owned,
       { includeMetadataChanges: true },
       (snapshot) => {
-        if (snapshot.metadata.fromCache) return setAccess(null);
-        const data = snapshot.docs.find((d) => d.id === tag)?.data();
-        const verified = data?.enabled && data.teacherId === hostId && hostId + "_" + data.classId === tag;
-        setAccess({
-          tag,
-          verified,
-          message: verified
-            ? "Class access verified"
-            : data
-              ? "Class access is disabled. Ask your administrator to check for duplicate assignments."
-              : "Class access is pending. It syncs automatically when an administrator opens the dashboard.",
-        });
+        const docData = snapshot.docs.find((d) => d.id === tag)?.data();
+        if (snapshot.metadata.fromCache) {
+          const cached = docData || loadCachedAccess(tag);
+          if (cached) applyAccess(cached, true);
+          else setAccess(null);
+          return;
+        }
+        applyAccess(docData, false);
       },
       (err) => {
+        if (isQuotaError(err)) {
+          const cached = loadCachedAccess(tag);
+          if (cached) {
+            applyAccess(cached, true);
+            return;
+          }
+        }
         setAccess({
           tag,
           verified: false,
@@ -158,7 +186,7 @@ export default function HostSetup({ game, classes, hostId, close }) {
   async function open() {
     setPending(true);
     try {
-      const id = await launchGame(db, hostId, game.id, tag, settings, mode, count, track, kingdoms);
+      const id = await launchGame(db, hostId, game.id, tag, settings, mode, count, track, kingdoms, rtdb);
       navigate(`/teacher/game-maker/live/${id}`);
     } catch (err) {
       setPending(false);

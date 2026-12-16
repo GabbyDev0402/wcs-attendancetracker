@@ -69,7 +69,11 @@ function History({ uid }) {
     </section>}
     <div className="space-y-3">
       {rows.map(s => <Link key={s.id} to={base + "/" + s.id} className={card + " flex items-center gap-3 hover:border-brand-400"}>
-        <div className="min-w-0 flex-1"><h2 className="font-bold">{s.title}</h2>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="font-bold">{s.title}</h2>
+            {s.pendingSync && <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-xs font-semibold text-amber-700 dark:text-amber-300">Saved locally · Pending sync</span>}
+          </div>
           <p className="text-sm text-slate-500 dark:text-slate-400">{s.className} · {date(s)}</p>
           <p className="text-xs">{modeName(s)} · {s.standings.length} players · {s.accuracy.length} of {s.questionCount} questions played</p>
         </div>
@@ -171,7 +175,10 @@ function Detail({ uid, id }) {
     {error && <p role="alert">{error}</p>}
     <div ref={sheet} className="space-y-5">
       <div className={card}>
-        <h1 className="font-heading text-2xl font-bold">{s.title} · {modeName(s)}</h1>
+        <div className="flex flex-wrap items-center gap-2">
+          <h1 className="font-heading text-2xl font-bold">{s.title} · {modeName(s)}</h1>
+          {report.pendingSync && <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-xs font-semibold text-amber-700 dark:text-amber-300">Saved locally · Pending sync</span>}
+        </div>
         <p className="text-sm text-slate-500 dark:text-slate-400">{s.className} · {date(s)}</p>
         <div className="my-4 flex flex-wrap gap-5 text-lg font-bold">
           <span className="text-teal-700 dark:text-teal-300">{percent(accuracy(rounds))} accuracy</span>

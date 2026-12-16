@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from "react";
 import { useSearchParams } from "react-router-dom";
-import { auth, db, provisionUserSecondary, generateStudentAccount } from "../firebase/config";
+import { auth, db, rtdb, provisionUserSecondary, generateStudentAccount } from "../firebase/config";
 import { collection, query, where, getDocs, doc, updateDoc, deleteDoc, arrayUnion, arrayRemove } from "firebase/firestore";
 import { sendPasswordResetEmail } from "firebase/auth";
 import { useAuth } from "../context/AuthContext";
@@ -1186,7 +1186,7 @@ export default function AdminDashboard() {
       } catch { /* Storage may be disabled. */ }
       running = true;
       try {
-        const result = await reconcileAllTeachers(db, { id: user.id, role: user.role });
+        const result = await reconcileAllTeachers(db, { id: user.id, role: user.role }, rtdb);
         if (cancelled) return;
         if (!result.failed.length) {
           try { localStorage.setItem(key, String(Date.now())); } catch { /* Best effort. */ }
@@ -1782,7 +1782,7 @@ export default function AdminDashboard() {
 
       const teacherId = await provisionUserSecondary(email, password, profileData);
       try {
-        await reconcileGameClassAccess(db, user, teacherId);
+        await reconcileGameClassAccess(db, user, teacherId, undefined, rtdb);
       } catch (error) {
         toast.warning("Teacher created. Class access will retry on the next admin visit. " + error.message);
       }
@@ -1845,7 +1845,7 @@ export default function AdminDashboard() {
           endTime: a.endTime || "10:00",
           daysOfWeek: a.daysOfWeek || ["Monday", "Wednesday", "Friday"]
       }));
-      const { ambiguous } = await reconcileGameClassAccess(db, user, editingTeacher.id, savedAssignments);
+      const { ambiguous } = await reconcileGameClassAccess(db, user, editingTeacher.id, savedAssignments, rtdb);
       if (ambiguous) toast.warning("Classes with duplicate grade and subject are unavailable in Game Maker.");
 
       setEditSuccess(true);

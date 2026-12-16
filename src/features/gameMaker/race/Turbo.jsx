@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import RichTextDisplay from "../../../components/RichTextDisplay";
 import { quizHtml } from "../utils/quizChoices";
-import { db } from "../../../firebase/config";
+import { rtdb } from "../../../firebase/config";
 import { confirmDialog } from "../../../context/FeedbackContext";
 import { saveRide } from "../services/gamePlayerService";
 import { awards, drivers, paints, paintNames, vehicles, preferredCar, trackName } from "./race";
@@ -52,7 +52,7 @@ function Garage({ uid, id, rows, me, offline, onRide }) {
         onRide(v, p);
         return;
       }
-      await saveRide(db, id, uid, v, p);
+      await saveRide(rtdb, id, uid, v, p);
       try {
         localStorage.setItem("turbo:" + uid, JSON.stringify({ vehicleId: v, paintId: p }));
       } catch {

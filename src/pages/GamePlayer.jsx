@@ -5,12 +5,11 @@ import "../features/gameMaker/components/classic.css";
 import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { ArrowLeft, Check, Circle, Diamond, Lock, Square, Triangle, Trophy } from "lucide-react";
-import { doc, getDoc } from "firebase/firestore";
 import { useAuth } from "../context/AuthContext";
-import { db } from "../firebase/config";
+import { rtdb } from "../firebase/config";
 import RichTextDisplay from "../components/RichTextDisplay";
 import { usePlayerSession } from "../features/gameMaker/hooks/usePlayerSession";
-import { selections, submitAnswer } from "../features/gameMaker/services/gamePlayerService";
+import { getSavedAnswer, submitAnswer } from "../features/gameMaker/services/gamePlayerService";
 import { remainingMs } from "../features/gameMaker/utils/sessionTiming";
 import { quizHtml } from "../features/gameMaker/utils/quizChoices";
 
@@ -86,10 +85,9 @@ function AnswerRound({ id, uid, session: s, offset, offline, onLock, isFreshRoun
       return;
     }
     let alive = true;
-    const ref = doc(db, "gameSessions", id, "answers", s.qIndex + "_" + uid);
-    getDoc(ref)
-      .then(snap => {
-        if (alive) setSaved(snap.exists() ? selections(snap.data()) : []);
+    getSavedAnswer(rtdb, id, s.qIndex, uid)
+      .then((res) => {
+        if (alive) setSaved(res);
       })
       .catch(() => {
         if (alive) setError("Couldn’t check your answer. Refresh to reconnect.");
@@ -109,9 +107,14 @@ function AnswerRound({ id, uid, session: s, offset, offline, onLock, isFreshRoun
     setBusy(true);
     setError("");
     try {
-      setSaved(await submitAnswer(db, id, uid, s, values));
+      setSaved(await submitAnswer(rtdb, id, uid, s, values));
     } catch (err) {
-      setError(err.code === "permission-denied" ? "Answer wasn’t accepted. The round may have closed." : "Couldn’t send. Check your connection and try again.");
+      const code = String(err?.code || err?.message || "");
+      setError(
+        code.includes("PERMISSION_DENIED") || err.code === "permission-denied"
+          ? "Answer wasn’t accepted. The round may have closed."
+          : "Couldn’t send. Check your connection and try again.",
+      );
     } finally {
       sending.current = false;
       setBusy(false);

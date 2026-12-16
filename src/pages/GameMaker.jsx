@@ -1,11 +1,13 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Check, Gamepad2, Plus, Sparkle, X } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { confirmDialog, toast } from "../context/FeedbackContext";
-import { db } from "../firebase/config";
+import { db, rtdb } from "../firebase/config";
 import { getAssignedGameClasses } from "../features/gameMaker/utils/classIdentity";
 import { changeLibraryGame } from "../features/gameMaker/services/gameLibraryService";
+import { pruneExpiredRtdbSessions } from "../features/gameMaker/services/gameSessionService";
+import { flushPendingReports } from "../features/gameMaker/services/gameReportOutbox";
 import { useGameLibrary } from "../features/gameMaker/hooks/useGameLibrary";
 import GameCard from "../features/gameMaker/components/GameCard";
 import HostSetup, { ActiveLobbies } from "../features/gameMaker/components/HostSetup";
@@ -40,6 +42,12 @@ export default function GameMaker() {
   const classes = getAssignedGameClasses(user.id, user.assignments);
   const classNames = new Map(classes.map((item) => [item.classTag, item.className]));
   const subjects = [...new Set([...(user.assignments || []).map((a) => a.subject), ...games.map((g) => g.subject), filters.subject].filter(Boolean))].sort();
+
+  useEffect(() => {
+    if (!user?.id) return;
+    flushPendingReports(db, user.id).catch(() => {});
+    pruneExpiredRtdbSessions(rtdb, user.id).catch(() => {});
+  }, [user?.id]);
 
   async function handleAction(game, action) {
     if (busy) return;

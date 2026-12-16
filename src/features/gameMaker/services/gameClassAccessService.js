@@ -1,9 +1,11 @@
 import {
   collection, doc, getDocsFromServer, query, runTransaction, serverTimestamp, where,
 } from "firebase/firestore";
+import { ref as rtdbRef, update as rtdbUpdate } from "firebase/database";
 import { getAssignedGameClasses } from "../utils/classIdentity.js";
+import { encodeRtdbKey } from "../utils/rtdbAdapter.js";
 
-export async function reconcileAllTeachers(db, admin) {
+export async function reconcileAllTeachers(db, admin, rtdb = null) {
   if (admin?.role !== "admin" || !admin.id) throw new Error("Administrator access is required.");
   const [teachers, records] = await Promise.all([
     getDocsFromServer(query(collection(db, "users"), where("role", "==", "teacher"))),
@@ -26,7 +28,7 @@ export async function reconcileAllTeachers(db, admin) {
         existing.get(item.classTag)?.[key] !== value));
       if (mismatch || [...existing].some(([tag, data]) => data.enabled && !tags.has(tag))) {
         // Re-read inside the transaction so a concurrent assignment edit wins.
-        const { changed } = await reconcileGameClassAccess(db, admin, teacher.id);
+        const { changed } = await reconcileGameClassAccess(db, admin, teacher.id, undefined, rtdb);
         result.changed += changed;
       }
       if (desired.some(item => !item.enabled)) result.duplicates.push(label);
@@ -38,7 +40,7 @@ export async function reconcileAllTeachers(db, admin) {
   return result;
 }
 
-export async function reconcileGameClassAccess(db, admin, teacherId, assignments) {
+export async function reconcileGameClassAccess(db, admin, teacherId, assignments, rtdb = null) {
   if (admin?.role !== "admin" || !admin.id) throw new Error("Administrator access is required.");
 
   const teacherRef = doc(db, "users", teacherId);
@@ -46,7 +48,8 @@ export async function reconcileGameClassAccess(db, admin, teacherId, assignments
     collection(db, "gameClassAccess"), where("teacherId", "==", teacherId),
   ));
 
-  return runTransaction(db, async (transaction) => {
+  const revokedTags = [];
+  const result = await runTransaction(db, async (transaction) => {
     const teacher = (await transaction.get(teacherRef)).data();
     if (teacher?.role !== "teacher") throw new Error("The teacher profile is unavailable.");
 
@@ -67,6 +70,7 @@ export async function reconcileGameClassAccess(db, admin, teacherId, assignments
         teacherId, classId: before.classId, classTag: access.id, className: before.className, enabled: false,
       });
       if (!after || (before && Object.entries(after).every(([key, value]) => before[key] === value))) continue;
+      if (before?.enabled === true && !after.enabled) revokedTags.push(access.id);
       changes.push({ ref: access.ref, after, revoke: before?.enabled === true && !after.enabled });
     }
 
@@ -99,4 +103,19 @@ export async function reconcileGameClassAccess(db, admin, teacherId, assignments
     }
     return { changed: changes.length, ambiguous: desired.filter(({ enabled }) => !enabled).length };
   });
+
+  if (rtdb && revokedTags.length) {
+    try {
+      const patch = {};
+      for (const revokedTag of revokedTags) {
+        const encoded = encodeRtdbKey(revokedTag);
+        patch[`activeGames/${encoded}`] = null;
+        patch[`hostActiveGames/${teacherId}/${encoded}`] = null;
+      }
+      await rtdbUpdate(rtdbRef(rtdb), patch);
+    } catch {
+      // Best-effort cleanup of RTDB active locks; admin may not have RTDB lock ownership.
+    }
+  }
+  return result;
 }

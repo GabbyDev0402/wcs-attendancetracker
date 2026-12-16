@@ -545,4 +545,139 @@ test("Phase 1 Firestore authorization", { skip: !loopback && "Requires a loopbac
     await assertFails(getDoc(sessionRef(studentA)));
     assert.deepEqual((await getDoc(doc(admin, "users", "teacher"))).data().assignments, []);
   });
+
+  await t.test("teacher batch-creates archived finished reports without live locks and rejects invalid writes", async () => {
+    const pastCreated = Timestamp.fromMillis(Date.now() - 2 * 60 * 60 * 1000);
+    const pastFinished = Timestamp.fromMillis(Date.now() - 60 * 60 * 1000);
+    const reportExpiry = Timestamp.fromMillis(Date.now() + 29 * 24 * 60 * 60 * 1000);
+    const reportPrivateExpiry = Timestamp.fromMillis(reportExpiry.toMillis() + 24 * 60 * 60 * 1000);
+
+    const buildSession = (overrides = {}) => ({
+      schemaVersion: 1,
+      gameType: "live_quiz",
+      gameId: "deleted-source-quiz",
+      sourceRevision: 9,
+      hostId: "teacher",
+      classId,
+      classTag,
+      className,
+      title,
+      settings: { showQuestionsOnStudentScreens: true, shuffleOptions: false, soundEnabled: true },
+      status: "finished",
+      phase: "finished",
+      version: 5,
+      questionCount: 1,
+      qIndex: 0,
+      activeQuestion,
+      questionStartedAt: pastCreated,
+      acceptingAnswers: false,
+      closedAt: pastFinished,
+      eligiblePlayerIds: ["studentA", "studentB"],
+      standings: [
+        { studentId: "studentA", rank: 1, score: 1000, streak: 1, attempts: 1, correctCount: 1, responses: 1, answeredMs: 1200, lastPoints: 1000 },
+        { studentId: "studentB", rank: 2, score: 0, streak: 0, attempts: 1, correctCount: 0, responses: 1, answeredMs: 2500, lastPoints: 0 },
+      ],
+      result: {
+        index: 0,
+        correctIndex: 1,
+        distribution: [1, 1],
+        answeredIds: ["studentA", "studentB"],
+        correctIds: ["studentA"],
+        answeredCount: 2,
+        correctCount: 1,
+        eligibleCount: 2,
+      },
+      accuracy: [{ index: 0, answeredCount: 2, correctCount: 1, eligibleCount: 2, teamPoints: [0, 1000], teamBuild: [0, 1] }],
+      scoredThrough: 0,
+      createdAt: pastCreated,
+      updatedAt: serverTimestamp(),
+      finishedAt: pastFinished,
+      expiresAt: reportExpiry,
+      mode: "team_battle",
+      modeSettings: { max: 1000, count: 2, kingdoms: [2, 3] },
+      teamState: { studentA: 1, studentB: 0 },
+      ...overrides,
+    });
+
+    const archivedPlayers = [
+      { studentId: "studentA", displayName: "Jam (Son Yejun)", avatarUrl: null },
+      { studentId: "studentB", displayName: "Mina", avatarUrl: null },
+    ];
+
+    const buildPrivateQuiz = (overrides = {}) => ({
+      questions: [question],
+      players: archivedPlayers,
+      sourceRevision: 9,
+      createdAt: serverTimestamp(),
+      expiresAt: reportPrivateExpiry,
+      ...overrides,
+    });
+
+    const commitArchive = (db, id, sessionOverrides = {}, privateOverrides = {}) => {
+      const batch = writeBatch(db);
+      const ref = doc(db, "gameSessions", id);
+      batch.set(ref, buildSession(sessionOverrides));
+      batch.set(doc(ref, "private", "quiz"), buildPrivateQuiz(privateOverrides));
+      return batch.commit();
+    };
+
+    // Disabled class access must reject archived report creation.
+    await assertFails(commitArchive(teacher, "archived-disabled"));
+
+    // Re-enable class access (with no activeGames lock and no games/deleted-source-quiz doc).
+    await reconcileGameClassAccess(admin, adminUser, "teacher", assignments);
+
+    // Valid team_battle archived report with historical createdAt < finishedAt <= request.time and players list.
+    await assertSucceeds(commitArchive(teacher, "archived-team-battle"));
+    const savedSession = (await getDoc(doc(teacher, "gameSessions", "archived-team-battle"))).data();
+    assert.equal(savedSession.status, "finished");
+    assert.equal(savedSession.phase, "finished");
+    assert.deepEqual(savedSession.teamState, { studentA: 1, studentB: 0 });
+    const savedQuiz = (await getDoc(doc(teacher, "gameSessions", "archived-team-battle", "private", "quiz"))).data();
+    assert.equal(savedQuiz.players.length, 2);
+    assert.equal((await getDoc(lockRef(teacher))).exists(), false);
+
+    // Read-spike protection: students and otherTeacher cannot read archived session or private/quiz.
+    await assertFails(getDoc(doc(studentA, "gameSessions", "archived-team-battle")));
+    await assertFails(getDoc(doc(otherTeacher, "gameSessions", "archived-team-battle")));
+    await assertFails(getDoc(doc(studentA, "gameSessions", "archived-team-battle", "private", "quiz")));
+    await assertFails(getDoc(doc(otherTeacher, "gameSessions", "archived-team-battle", "private", "quiz")));
+    await assertFails(updateDoc(doc(teacher, "gameSessions", "archived-team-battle"), { title: "Tampered" }));
+
+    // Reject unauthorized creators.
+    await assertFails(commitArchive(otherTeacher, "archived-other-spoof"));
+    await assertFails(commitArchive(otherTeacher, "archived-other-own", {
+      hostId: "otherTeacher",
+      classTag: `otherTeacher_${classId}`,
+    }));
+    await assertFails(commitArchive(studentA, "archived-student", {
+      hostId: "studentA",
+      classTag: `studentA_${classId}`,
+    }));
+
+    // Reject omitting private/quiz or omitting parent gameSessions doc.
+    await assertFails(setDoc(doc(teacher, "gameSessions", "archived-no-private"), buildSession()));
+    await assertFails(setDoc(doc(teacher, "gameSessions", "archived-no-parent", "private", "quiz"), buildPrivateQuiz()));
+
+    // Reject invalid timestamps and bounds.
+    const future = Timestamp.fromMillis(Date.now() + 10 * 60 * 1000);
+    await assertFails(commitArchive(teacher, "archived-future-finish", { finishedAt: future }));
+    await assertFails(commitArchive(teacher, "archived-before-created", {
+      createdAt: pastFinished,
+      finishedAt: pastCreated,
+    }));
+    await assertFails(commitArchive(teacher, "archived-too-far-expiry", {
+      expiresAt: Timestamp.fromMillis(Date.now() + 31 * 24 * 60 * 60 * 1000),
+    }));
+
+    // Reject negative qIndex, mismatched scoredThrough/accuracy, invalid teamState, and oversized players list.
+    await assertFails(commitArchive(teacher, "archived-neg-qindex", {
+      qIndex: -1, scoredThrough: -1, accuracy: [], activeQuestion: null, result: null,
+    }));
+    await assertFails(commitArchive(teacher, "archived-bad-scored", { scoredThrough: -1 }));
+    await assertFails(commitArchive(teacher, "archived-bad-teams", { teamState: { studentA: 4 } }));
+    await assertFails(commitArchive(teacher, "archived-too-many-players", {}, {
+      players: Array.from({ length: 51 }, (_, i) => ({ studentId: `s${i}`, displayName: `S${i}`, avatarUrl: null })),
+    }));
+  });
 });
