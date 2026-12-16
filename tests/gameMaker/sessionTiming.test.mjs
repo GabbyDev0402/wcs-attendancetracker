@@ -14,6 +14,20 @@ test("clock calibration, refresh and a sleeping tab respect the same deadline", 
   assert.equal(remainingMs(10000, 20, 60000, null), 20000);
 });
 
+test("only the full eligible group on this question can finish before timeout", () => {
+  const round = { ...live, eligiblePlayerIds: ["a", "b"] };
+  const complete = { qIndex: 0, docs: ["a", "b"].map(studentId => ({ studentId, qIndex: 0 })) };
+  assert.equal(automaticAction(round, 38, false, complete), "close");
+  assert.equal(automaticAction(round, 38, true, complete), null);
+  assert.equal(automaticAction(round, 38, false, null), null);
+  assert.equal(automaticAction({ ...round, eligiblePlayerIds: [] }, 38, false, complete), null);
+  assert.equal(automaticAction({ ...round, qIndex: 1 }, 38, false, complete), null);
+  for (const other of [{ studentId: "a" }, { studentId: "c" }, { studentId: "b", qIndex: 1 }]) {
+    const docs = [complete.docs[0], { qIndex: 0, ...other }];
+    assert.equal(automaticAction(round, 38, false, { qIndex: 0, docs }), null);
+  }
+});
+
 test("offline, abandoned and scored sessions never advance automatically", () => {
   assert.equal(automaticAction(live, 0, true), null);
   assert.equal(automaticAction(live, 1, false), null);

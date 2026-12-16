@@ -1,3 +1,19 @@
+.classic-quiz .cc-round .host-prompt {
+  font-size: clamp(1.65rem, 3.5vw, 3rem);
+  line-height: 1.18;
+  text-wrap: balance;
+}
+.classic-quiz .cc-round .host-choice {
+  font-size: clamp(1.1rem, 1.85vw, 1.5rem);
+  line-height: 1.3;
+  color: white;
+}
+/* Keep rich prompts and choices at presentation size, including pasted paragraphs. */
+.cc-round :is(.host-prompt, .host-choice) :where(div, p, span, strong, em, b, i, u, s, li, ul, ol) {
+  font-size: inherit !important;
+  line-height: inherit !important;
+  color: inherit !important;
+}
 .classic-quiz :is(.quiz-tile, .cc-round > div.grid > div) {
   box-shadow:
     inset 0 2px #ffffff38,

@@ -4,10 +4,17 @@ export function remainingMs(start, durationSec, now, offset) {
   return Math.max(0, Math.min(duration, start + duration - now - offset));
 }
 
-export function automaticAction(session, seconds, blocked) {
+export function allAnswered(session, answers) {
+  const ids = session.eligiblePlayerIds;
+  if (!ids?.length || answers?.qIndex !== session.qIndex || !Array.isArray(answers?.docs)) return false;
+  const submitted = new Set(answers.docs.filter(a => a.qIndex === session.qIndex).map(a => a.studentId));
+  return ids.every(id => submitted.has(id));
+}
+
+export function automaticAction(session, seconds, blocked, answers) {
   if (blocked || session?.status !== "active" || session.phase !== "question") return null;
   if (!session.acceptingAnswers) return session.closedAt && session.scoredThrough < session.qIndex ? "score" : null;
-  return seconds === 0 ? "close" : null;
+  return seconds === 0 || allAnswered(session, answers) ? "close" : null;
 }
 
 export function soundCue(session, seconds) {

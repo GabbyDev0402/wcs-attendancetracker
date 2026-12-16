@@ -79,13 +79,10 @@ export function useHostSession(id, uid) {
       currentAnswers(doc(db, "gameSessions", id), index),
       { includeMetadataChanges: true },
       snap => {
-        if (snapshots.current && !snap.metadata.fromCache && !snap.metadata.hasPendingWrites) {
-          snapshots.current.answers = {
-            qIndex: index,
-            docs: snap.docs.map(d => d.data())
-          };
-        }
-        setAnswers({ index, count: snap.size });
+        const confirmed = snap.metadata.fromCache || snap.metadata.hasPendingWrites
+          ? null : { qIndex: index, docs: snap.docs.map(d => d.data()) };
+        if (snapshots.current?.id === id) snapshots.current.answers = confirmed;
+        setAnswers({ id, index, count: snap.size, confirmed });
       },
       err => setError(exhausted(err) ? quotaMessage : "Live count unavailable. Reload to reconnect.")
     );
@@ -124,10 +121,11 @@ export function useHostSession(id, uid) {
 
   useEffect(() => {
     const action = automaticAction(session, seconds, offline || expired || offset === null ||
-      busy || quotaBlocked || fatal || failedVersion === session?.version);
+      busy || quotaBlocked || fatal || failedVersion === session?.version,
+      answers?.id === id ? answers.confirmed : null);
     if (action) run(action);
-  }, [offline, expired, offset, busy, quotaBlocked, fatal, failedVersion, session, seconds, run]);
+  }, [offline, expired, offset, busy, quotaBlocked, fatal, failedVersion, session, seconds, run, answers, id]);
 
   return { ...sound, offset, session, questions, players, roster, seconds, expired, run, busy, error, fatal, offline,
-    answered: answers?.index === index ? answers.count : 0 };
+    answered: answers?.id === id && answers.index === index ? answers.count : 0 };
 }

@@ -6,6 +6,7 @@ import { validateQuiz } from "../utils/gameValidation.js";
 import { modeFields, balance, scoreMode, joinOrder } from "../utils/modes.js";
 import { prepareQuestion, publicQuestion, scoreRound } from "../utils/liveQuiz.js";
 import { getGameRoster } from "./gameRosterService.js";
+import { allAnswered } from "../utils/sessionTiming.js";
 
 const hour = 3600000;
 export const currentAnswers = (ref, index) => query(collection(ref, "answers"), where("qIndex", "==", index));
@@ -107,12 +108,7 @@ export async function hostAction(db, hostId, session, action, studentId, live) {
   }
   // Reuse complete live answer snapshots when all eligible students answered; otherwise query server.
   if (action === "score" && session.closedAt) {
-    const canReuseLiveAnswers =
-      source?.answers?.qIndex === session.qIndex &&
-      Array.isArray(source.answers.docs) &&
-      Array.isArray(session.eligiblePlayerIds) &&
-      session.eligiblePlayerIds.length > 0 &&
-      source.answers.docs.length >= session.eligiblePlayerIds.length;
+    const canReuseLiveAnswers = allAnswered(session, source?.answers);
     answers = canReuseLiveAnswers
       ? { docs: source.answers.docs.map(item => ({ data: () => item })) }
       : await getDocsFromServer(currentAnswers(ref, session.qIndex));

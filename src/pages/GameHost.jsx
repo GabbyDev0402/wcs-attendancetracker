@@ -31,7 +31,7 @@ export function Round({ q, result, seconds, answered, eligible, names,children }
     {!result && <div className="h-2 overflow-hidden rounded-full bg-slate-500/20">
       <div className="h-full bg-brand-500 transition-all" style={{ width: seconds / q.durationSec * 100 + "%" }} />
     </div>}
-    <div className="text-center font-heading text-2xl font-bold sm:text-3xl">{text(q.prompt, q.richText)}</div>
+    <div className="host-prompt text-center font-heading text-2xl font-bold sm:text-3xl">{text(q.prompt, q.richText)}</div>
     {q.type === "multi_select" && <p className="text-center font-medium">Select all that apply</p>}
     {q.image && <img className="mx-auto max-h-52 object-contain" src={q.image.url} alt={q.image.alt} />}
     {children}
@@ -44,7 +44,7 @@ export function Round({ q, result, seconds, answered, eligible, names,children }
           : ["bg-rose-700", "bg-blue-700", "bg-amber-700", "bg-emerald-700"][i]}`}>
           <div className="flex items-center gap-3 text-xl font-bold">
             <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-black/20">{"ABCD"[i]}</span>
-            <div className="min-w-0">{text(value, q.richText)}</div>
+            <div className="host-choice min-w-0">{text(value, q.richText)}</div>
             {correct && <Check aria-label="Correct" className="ml-auto shrink-0" />}
           </div>
           {image && <img className="mx-auto max-h-32 object-contain" src={image.url} alt={image.alt} />}
